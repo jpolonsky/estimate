@@ -1,4 +1,4 @@
-# 12_field_effort.R
+# 14_field_effort.R
 # Field effort: team hours, coordinator time and the length of the interview
 # and its sections
 # Reproduces: Figures 19 and 20, Annex Tables M1-M4, Annex Figure M1
@@ -11,24 +11,20 @@ source("code/functions.R")
 
 # Data ----
 
-frames <- read_rds("data/clean/frames.rds")
-hours <- read_rds("data/clean/hours.rds")
-tallies <- read_rds("data/clean/tallies.rds")
-record_counts <- read_rds("data/clean/kobo_record_counts.rds")
+frames <- read_rds("output/clean/frames.rds")
+hours <- read_rds("output/clean/hours.rds")
+tallies <- read_rds("output/clean/tallies.rds")
+record_counts <- read_rds("output/clean/kobo_record_counts.rds")
 
 # Analysis ----
 
 ## Team hours ----
-# Total team hours including travel, split into enumerator time on site,
-# enumerator travel and supervisor time. CBE recorded no supervisor time.
-# sum the hours of each sample by component
+# Total team hours including travel by component (on site, travel, supervisors; none for CBE).
 effort <- team_hours(hours)
 
 ## Core interview duration ----
-# Median and interquartile range of the minutes from the end of consent to the
-# start of the network module, among directly reporting respondents with a
-# valid duration. CBE was recorded on paper, without timestamps.
-# samples with interview timestamps (CBE was on paper)
+# Median and IQR of minutes from the end of consent to the network module among respondents with a valid
+# duration; CBE was on paper, without timestamps.
 timestamped <- c(
   "eth_phase1_hh", "eth_phase1_rds", "eth_phase1_vbs", "som_phase1_hh", "som_phase1_rds", "som_phase1_vbs",
   "eth_phase2_rds", "eth_phase2_vbs", "som_phase2_rds", "som_phase2_vbs"
@@ -51,17 +47,12 @@ duration <-
   left_join(sample_parts(timestamped), by = "sample")
 
 ## Field staff ----
-# Enumerators and supervisors tracked, and enumerator person-days. CBE sheets
-# record no supervisor.
-# count staff and person-days per sample
+# Enumerators and supervisors tracked, and enumerator person-days (CBE sheets record no supervisor).
 staff <- staff_counts(hours)
 
 ## Coordinator hours ----
-# Phase 1 coordinators' weekly hours by activity. Hours logged for both
-# countries are split equally between them, and hours logged for no single
-# method equally across the four; AAU's data-analysis hours (qualitative
-# analysis) are left out.
-# apportion each timesheet row to country and method, then sum by activity
+# Phase 1 coordinator hours by activity; both-country hours split equally, no-method hours across the four;
+# AAU's data-analysis (qualitative) hours left out.
 coordinator_hours <-
   hours |>
   filter(source == "coordinator timesheet", role == "coordinator", !(organisation == "AAU" & activity == "data analysis")) |>
@@ -72,22 +63,16 @@ coordinator_hours <-
   summarise(hours = sum(hours * share), .by = c(country, method, activity))
 
 ## Team hours per respondent and per contact ----
-# Total team hours including travel per directly reporting respondent, and in
-# minutes per contact: households approached (HH and CBE), persons screened
-# (RDS) and travellers screened (VBS).
-# directly reporting respondents and contacts per sample
+# Team hours per respondent, and minutes per contact: households approached (HH, CBE), persons screened (RDS)
+# and travellers screened (VBS).
 contacts <-
   sample_contacts(frames, tallies, record_counts) |>
   mutate(n_respondents = map_int(sample, \(s) nrow(analytic_respondents(frames[[s]], s)))) |>
   left_join(sample_parts(study_samples), by = "sample")
 
 ## Interview sections ----
-# Minutes in the background questions (end of consent to the end of the
-# socio-demographic module), the direct report (to the start of the network
-# module) and the network module (to the end of the form), and their sums; a
-# section longer than 30 minutes (a paused form) or negative is left out, with
-# any sum it feeds.
-# section minutes of a set of respondents
+# Minutes in the background questions, the direct report and the network module, and their sums; a section over
+# 30 minutes (a paused form) or negative is left out, with any sum it feeds.
 section_minutes <- function(respondents) {
   minutes <- function(from, to) {
     m <- as.numeric(difftime(to, from, units = "mins"))
@@ -119,11 +104,8 @@ sections <-
   left_join(sample_parts(timestamped), by = "sample")
 
 ## Network-module time ----
-# The network module's share of interview time and of total team hours, over
-# every interview it was asked in (VBS caregivers outside the 12-23 month
-# window included). Respondent-hours are the valid durations plus the median
-# for each interview without one.
-# respondent-hours of one section
+# The network module's share of interview time and team hours over every interview asking it (VBS outside
+# 12-23 months included); respondent-hours add the median for each interview without a duration.
 section_hours <- function(minutes) (sum(minutes, na.rm = TRUE) + sum(is.na(minutes)) * median(minutes, na.rm = TRUE)) / 60
 
 # network-module time of each timestamped sample
@@ -152,9 +134,7 @@ network_time <-
 # Tables ----
 
 ## Annex Table M1 ----
-# Staff tracked, person-days and team hours by sample. A double dagger marks
-# supervisor hours from the Somalia weekly trackers, which carry no travel.
-# one row per sample in report order
+# Staff, person-days and team hours by sample; a double dagger marks Somalia tracker supervisor hours (no travel).
 table_M01 <-
   staff |>
   left_join(effort, by = c("phase", "country", "method")) |>
@@ -179,9 +159,7 @@ table_M01 <-
 save_table(table_M01, "output/tables/table_M01.csv")
 
 ## Annex Table M2 ----
-# Phase 1 coordinator hours by activity, with preparation as a share of the
-# total.
-# one row per country and method
+# Phase 1 coordinator hours by activity, with preparation as a share of the total.
 table_M02 <-
   coordinator_hours |>
   pivot_wider(names_from = activity, values_from = hours) |>
@@ -202,9 +180,7 @@ table_M02 <-
 save_table(table_M02, "output/tables/table_M02.csv")
 
 ## Annex Table M3 ----
-# Team hours per directly reporting respondent and team minutes per contact; a
-# dagger marks fewer than 100 directly reporting respondents.
-# one row per sample in report order
+# Team hours per respondent and minutes per contact; a dagger marks fewer than 100 respondents.
 table_M03 <-
   contacts |>
   left_join(effort, by = c("phase", "country", "method")) |>
@@ -223,11 +199,8 @@ table_M03 <-
 save_table(table_M03, "output/tables/table_M03.csv")
 
 ## Annex Table M4 ----
-# Interviews timed, median network-module and full-interview minutes, and the
-# module's share of interview time and of total team hours; a double dagger
-# marks samples whose timed interviews cover part of the enrolled respondents
-# only.
-# one row per timestamped sample in report order
+# Interviews timed, median module and interview minutes, and the module's share of time and hours; a double
+# dagger marks samples timed for part of the enrolled respondents only.
 table_M04 <-
   network_time |>
   mutate(method = factor(method, levels = method_order)) |>
@@ -247,9 +220,7 @@ save_table(table_M04, "output/tables/table_M04.csv")
 # Figures ----
 
 ## Figure 19 ----
-# Stacked team hours by method, one panel per country and phase, with the
-# total as a label.
-# hours by component, the first component darkest
+# Stacked team hours by method, a panel per country and phase, labelled with the total.
 components <- c(enumerator_on_site = "Enumerator on site", enumerator_travel = "Enumerator travel", supervisor = "Supervisor")
 
 # one row per sample and component, with the panel labels
@@ -297,9 +268,7 @@ figure_19 <-
 save_figure(figure_19, "output/figures/figure_19.png", height_cm = 8.5)
 
 ## Figure 20 ----
-# Median (point) and interquartile range (bar) of the core interview, with the
-# number of valid durations, one panel per phase.
-# one row per country and method, in report order from the top
+# Median and IQR of the core interview, with the number of valid durations, a panel per phase.
 duration_rows <-
   duration |>
   mutate(
@@ -327,11 +296,8 @@ figure_20 <-
 save_figure(figure_20, "output/figures/figure_20.png", height_cm = 10)
 
 ## Annex Figure M1 ----
-# Median (point) and interquartile range (bar) of each interview section, with
-# the median of the whole interview without the network module (open circle)
-# and the median of the whole interview printed, one row of panels per country
-# and phase.
-# column labels of the four sections
+# Median and IQR of each section, with the median interview without the network module (open circle)
+# and the full median printed.
 section_labels <- c(
   socdem = "Background", direct_module = "Direct report\n(own child)", network_module = "Network module\n(other children)",
   total_full = "Whole interview\n(○ without network module)"

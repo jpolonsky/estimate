@@ -1,7 +1,8 @@
-# 08_sensitivity.R
+# 10_sensitivity.R
 # Sensitivity analyses: each analytic choice replaced by an alternative, and the
 # Phase 1 and Phase 2 verdicts that change
-# Reproduces: Tables 11 and 13, Annex Tables H1, H3-H6 and I1-I3
+# Reproduces: Tables 11 and 13, Annex Tables H1, H3-H6 and I1-I3; writes the
+# Phase 1 verdict changes to output/results/
 # Runtime: about 12 minutes on 15 cores, about an hour on one (the raking bootstraps)
 
 # Setup ----
@@ -12,10 +13,11 @@ source("code/functions.R")
 
 # Data ----
 
-frames <- read_rds("data/clean/frames.rds")
-estimates <- read_rds("data/clean/estimates.rds")
-tracking <- read_rds("data/clean/rds_tracking.rds")
-card_photo_status <- read_rds("data/clean/card_photo_status.rds")
+frames <- read_rds("output/clean/frames.rds")
+estimates <- read_rds("output/clean/estimates.rds")
+tracking <- read_rds("output/clean/rds_tracking.rds")
+card_photo_status <- read_rds("output/clean/card_photo_status.rds")
+variance <- read_rds("output/clean/variance.rds")
 
 # the fourteen samples and the four outcomes compared
 samples <- setdiff(names(frames), "som_phase2_rds_all_enumerators")
@@ -24,18 +26,12 @@ outcomes <- antigen_outcomes[primary_outcomes]
 # Analysis ----
 
 ## Seeds ----
-# Every sample draws from its own seed, derived from the study seed; each
-# analysis derives its seeds from that, keyed on the sample name.
-# name of a sample in the seed keys
+# Each analysis derives its seeds from the sample's seed, keyed on the sample name.
 sample_key <- function(sample) str_replace(sample, "_phase(\\d)_", "_phase_\\1_")
 
 ## Cohorts ----
-# Each sample's analytic cohort, with the columns its design needs: the cluster
-# and record of the HH and CBE designs (and the HH cluster label used as an
-# imputation predictor), and the VBS mobility weights.
-# weight VBS respondents by the inverse of their visits to the venue town;
-# respondents who made no visit are scored as 1-4 visits (lowest_positive),
-# scored 1 (floor) or left out (exclude); unweighted gives every respondent 1
+# Each sample's cohort with its design columns; VBS respondents with no visit to the venue town are scored as
+# 1-4 visits (lowest_positive), 1 (floor) or left out (exclude), and unweighted gives every respondent 1.
 weight_vbs <- function(cohort, sample, zero_trip = "lowest_positive", weighted = TRUE) {
   travel <- vbs_travel(cohort, sample)
   if (zero_trip == "exclude") {
@@ -64,10 +60,8 @@ prepare_cohort <- function(sample) {
 cohorts <- map(set_names(samples), prepare_cohort)
 
 ## Estimators ----
-# The primary estimator of each method, with the options the analyses below
-# vary. With imputed completions, each completion is estimated and the results
-# pooled by Rubin's rules (Barnard-Rubin degrees of freedom).
-# pool estimates over imputed completions, with a Wilson interval at the pooled degrees of freedom
+# Each method's primary estimator with the options varied below; imputed completions are pooled by Rubin's
+# rules (Barnard-Rubin degrees of freedom), with a Wilson interval at the pooled degrees of freedom.
 pool_imputations <- function(estimate, standard_error, complete_df) {
   m <- length(estimate)
   within <- mean(standard_error^2)
@@ -113,9 +107,8 @@ rds_design <- function(nodes, population) {
   as.rds.data.frame(nodes, id = "id_participant_calc", recruiter.id = "id_referring", network.size = "degree", population.size = population)
 }
 
-# successive-sampling (or Volz-Heckathorn) estimate of each outcome; burn_in
-# drops respondents recruited before that wave, their recruits becoming the
-# start of a chain
+# successive-sampling (or Volz-Heckathorn) estimate of each outcome; burn_in drops respondents before that
+# wave, their recruits starting chains
 rds_estimates <- function(cohort, sample, estimator = "ss", population = population_size[[sample]], burn_in = 0, completions = NULL) {
   nodes <- rds_nodes(cohort, sample)
   design <- rds_design(nodes, population)
@@ -155,11 +148,8 @@ estimate_sample <- function(sample, cohort, completions = NULL, ...) {
 }
 
 ## Multiple imputation ----
-# Missing antigen values imputed five times by predictive mean matching,
-# jointly over the six antigen fields, from the respondent and child
-# characteristics available in each sample (predictors missing for more than
-# half the children, or constant, are dropped). An imputed first dose of 0
-# sets the later dose to 0.
+# Missing antigen values imputed five times by predictive mean matching over the six fields, from predictors
+# observed for at least half the children and not constant; an imputed first dose of 0 sets the later dose to 0.
 imputation_predictors <- c(
   "cluster_id", "cluster", "residence", "has_card", "respondent_age", "respondent_sex", "education", "religion",
   "relation_child", "hh_size", "nsum_child_total", "child_sex", "int_location"
@@ -201,9 +191,7 @@ imputation <- map(samples, \(sample) {
   list_rbind()
 
 ## RDS estimator and population size ----
-# The Volz-Heckathorn estimator in place of successive sampling, and the
-# population size halved and doubled.
-# estimate each RDS sample under the alternatives
+# The Volz-Heckathorn estimator in place of successive sampling, and the population size halved and doubled.
 rds_samples <- str_subset(samples, "rds")
 rds_alternatives <- map(rds_samples, \(sample) {
   population <- population_size[[sample]]
@@ -227,18 +215,15 @@ burn_in <- map(rds_samples, \(sample) {
   list_rbind()
 
 ## Interview period ----
-# Somalia Phase 2 RDS without the interviews from 30 May, when the team was
-# told to probe dose counts further.
-# drop the late interviews and re-estimate
+# Somalia Phase 2 RDS without the interviews from 30 May, when the team was told to probe dose counts further.
 late_cohort <- filter(cohorts$som_phase2_rds, as.Date(date) < as.Date("2026-05-30"))
 late_period <-
   rds_estimates(late_cohort, "som_phase2_rds") |>
   mutate(analysis = "late_period_cut", sample = "som_phase2_rds", variant = "exclude_from_30_may")
 
 ## Card seen or never vaccinated ----
-# The household survey restricted to children whose card was seen, plus those
-# reported as never vaccinated (strict), or also those vaccinated without a
-# card or with an electronic card only; and to card holders alone.
+# HH restricted to children whose card was seen plus those never vaccinated (strict), or also those vaccinated
+# without a card or with an electronic card only; and to card holders alone.
 ascertainment_reasons <- list(
   verified = c(
     "Child has never been vaccinated", "Child was vaccinated but was never given a card",
@@ -261,10 +246,8 @@ ascertainment <- map(c("eth_phase1_hh", "som_phase1_hh"), \(sample) {
   list_rbind()
 
 ## Card-documented coverage ----
-# Bounds on each estimate from card documentation alone: the lower bound counts
-# only doses copied from a card, the upper bound counts every child except those
-# whose card shows the dose was not given. Estimated over the children with an
-# observed value, within the full design.
+# Card-documentation bounds: lower counts only doses copied from a card, upper every child except those whose
+# card shows the dose not given; over children with an observed value, within the full design.
 card_samples <- c("eth_phase1_hh", "eth_phase1_cbe", "som_phase1_hh", "eth_phase2_cbe", "som_phase2_cbe")
 card_spec <- tibble(
   antigen = c("Penta3", "OPV3", "MCV1", "Zero-dose"),
@@ -296,9 +279,8 @@ card_documented <- map(card_samples, \(sample) {
 }) |>
   list_rbind()
 
-# third-dose completion among children with a first pentavalent dose, all of
-# them and those whose pentavalent record came from a card, and the share of
-# children with a recorded Penta3 status whose record came from a card
+# Penta3 among children with Penta1, all and card-sourced, and the share of children with a recorded
+# Penta3 status whose record came from a card
 card_completion <- map(card_samples, \(sample) {
   cohort <- cohorts[[sample]]
   from_card <- as.character(cohort$penta_source) %in% "Vaccination card"
@@ -314,9 +296,8 @@ card_completion <- map(card_samples, \(sample) {
   list_rbind()
 
 ## Photo-corrected household survey ----
-# The recorded status of a card-sourced child replaced by what the card
-# photographs show, where the photographs give a definite answer for Penta1,
-# Penta3, OPV3 or MCV1; Penta3 = 1 implies Penta1 = 1.
+# A card-sourced child's status replaced by what the card photographs show where definite (Penta1, Penta3,
+# OPV3, MCV1); Penta3 = 1 implies Penta1 = 1.
 photo_columns <- c(penta1 = "penta_1p_clean", penta3 = "penta_3p_clean", opv3 = "opv_3p_clean", mcv1 = "measles_1p_clean")
 photo_sources <- c(penta1 = "penta_source", penta3 = "penta_source", opv3 = "opv_source", mcv1 = "measles_source")
 
@@ -356,9 +337,8 @@ photo_counts <- imap(photo_cohorts, \(cohort, sample) {
 }) |>
   list_rbind()
 
-# bounds on Penta3 and OPV3: every card-sourced child with a card photograph
-# whose photographs could not show the third dose counted as unvaccinated
-# (lower) and as vaccinated (upper)
+# Penta3 and OPV3 bounds: card-sourced children whose photographs could not show the third dose counted as
+# unvaccinated (lower) and vaccinated (upper)
 photo_bound <- function(cohort, country, bound) {
   status <- card_photo_status[card_photo_status$country == country, ]
   at <- match(cohort$record_ix_child, status$record_ix_child)
@@ -384,9 +364,8 @@ photo_bounds <- imap(photo_cohorts, \(cohort, sample) {
   list_rbind()
 
 ## Unknown dose counts ----
-# Children reported vaccinated with an unknown number of doses, or of unknown
-# vaccination status, counted as below the target dose (0) and then as at it
-# (1), for Penta3 and OPV3.
+# Children vaccinated with an unknown dose count, or of unknown status, counted below the target dose (0)
+# and at it (1), for Penta3 and OPV3.
 dose_targets <- list(
   penta_3p_clean = list(ever = "penta_ever", n = "penta_n", known = c("1", "2", "3")),
   opv_3p_clean = list(ever = "opv_ever", n = "opv_n", known = c("1", "2", "3", "4+"))
@@ -467,48 +446,17 @@ site_inclusion <- pmap(site_exclusions, \(sample, town, analysis, variant) {
 }) |>
   list_rbind()
 
-## Recruitment-tree standard errors ----
-# Phase 1 RDS standard errors inflated by the ratio of a recruitment-tree
-# bootstrap standard error (2,000 resamples) to the empirical-likelihood
-# standard error, both for the caregiver-level indicator that all the
-# caregiver's children have the outcome; ratios below 1 are not applied.
-tree_keys <- c(Penta3 = "penta_3", OPV3 = "opv_3", MCV1 = "measles_1", "Zero-dose" = "zero_dose")
-
-# bootstrap each Phase 1 RDS sample and outcome
-tree_ratios <- map(c("eth_phase1_rds", "som_phase1_rds"), \(sample) {
-  nodes <- rds_nodes(cohorts[[sample]], sample)
-  population <- population_size[[sample]]
-  map(primary_outcomes, \(antigen) {
-    field <- outcomes[[antigen]]
-    seed_field <- if (field == "zero_dose") "penta_1p_clean" else field
-    tree_nodes <- nodes
-    tree_nodes[[field]] <- if_else(is.na(nodes[[field]]), NA_real_, as.numeric(nodes[[field]] >= 1 - 1e-12))
-    design <- rds_design(tree_nodes, population)
-    el <- withr::with_seed(derived_seed(sample_seed(sample), paste0("rds_outcome/", seed_field)), RDS.SS.estimates(design, outcome.variable = field, N = population))
-    boot_seed <- derived_seed(study_seed, paste0("rds_se_bootstrap/", sample_key(sample), "/", tree_keys[[antigen]], "/recruitment_tree"))
-    boot <- withr::with_seed(boot_seed, {
-      capture.output(result <- suppressMessages(suppressWarnings(RDS.bootstrap.intervals(
-        design, outcome.variable = field, weight.type = "Gile's SS", uncertainty = "Gile", N = population, number.of.bootstrap = 2000
-      ))))
-      result
-    })
-    tibble(
-      sample = sample, antigen = antigen,
-      se_ratio = as.data.frame(boot$interval)[["s.e."]][[1]] / as.data.frame(el$interval)[["s.e."]][[1]]
-    )
-  }) |>
-    list_rbind()
-}) |>
-  list_rbind()
+## Gile SS ratios ----
+# Ratio of Gile's successive-sampling bootstrap SE to the empirical-likelihood SE
+# (03_variance.R); ratios below 1 are not applied.
+gile_ss_ratios <-
+  variance$rds_se_bootstrap |>
+  filter(bootstrap_method == "gile_ss") |>
+  transmute(sample = paste0(country, "_phase1_rds"), antigen = c(penta_3 = "Penta3", opv_3 = "OPV3", measles_1 = "MCV1", zero_dose = "Zero-dose")[outcome], se_ratio)
 
 ## Verdicts ----
-# Each variant replaces its sample's primary estimates, and the verdicts are
-# recomputed: the 24 Phase 1 calibration cells (Newcombe against the
-# household survey), the order of the three methods on RMSE (per country and
-# pooled), and the 8 Phase 2 agreement cells (inter-method range above 10 pp).
-# Unweighted counts are the primary ones, except for the photo-corrected
-# household survey, which uses its own.
-# count children with an observed outcome and with the outcome
+# Each variant replaces its sample's estimates: the 24 Phase 1 difference-test cells, the RMSE order of the methods
+# and the 8 Phase 2 agreement cells are recomputed, on the primary counts (photo-corrected HH on its own).
 counts <- event_counts(frames)
 
 # order of the three methods on RMSE, per country and pooled
@@ -526,7 +474,7 @@ verdict_layers <- function(estimates, counts) {
   performance <- phase1_performance(estimates, counts)
   ranges <- intermethod_range(estimates)
   list(
-    calibration = set_names(performance$not_different, paste(performance$country, performance$method, performance$antigen, sep = "/")),
+    difference_test = set_names(performance$not_different, paste(performance$country, performance$method, performance$antigen, sep = "/")),
     rank = rmse_order(phase1_summary(performance)),
     agreement = set_names(ranges$range_pp > 10, paste(ranges$country, ranges$antigen, sep = "/"))
   )
@@ -543,7 +491,7 @@ compare_variant <- function(rows, counts) {
     )
   layers <- verdict_layers(swapped, counts)
   list(
-    calibration = names(baseline$calibration)[layers$calibration != baseline$calibration],
+    difference_test = names(baseline$difference_test)[layers$difference_test != baseline$difference_test],
     agreement = names(baseline$agreement)[layers$agreement != baseline$agreement],
     rank = names(baseline$rank)[layers$rank[names(baseline$rank)] != baseline$rank]
   )
@@ -571,33 +519,134 @@ variant_verdicts <-
     top <- which.max(abs(rows$delta_pp))
     tibble(
       max_abs_delta_pp = abs(rows$delta_pp[[top]]), max_delta_antigen = rows$antigen[[top]],
-      calibration = list(changed$calibration), agreement = list(changed$agreement), rank = list(changed$rank)
+      difference_test = list(changed$difference_test), agreement = list(changed$agreement), rank = list(changed$rank)
     )
   }) |>
   ungroup()
 
-## Recruitment-tree verdicts ----
-# The Phase 1 RDS calibration verdicts recomputed with the inflated standard
-# error (Wilson interval at 1.96; count-based where the arm is a boundary arm).
-# recompute the RDS calibration cells with the inflated standard error
+## Phase 1 verdict changes ----
+# Which method-by-country verdicts each Phase 1 analysis changes: the accuracy and
+# precision standards, the difference-test count and the two zero-dose criteria.
+verdict_analyses <- c(
+  "never_travels", "site_inclusion", "rds_estimator", "rds_population_size", "rds_burn_in", "site_inclusion_eth",
+  "mobility_weighting", "imputation", "dose_unknown_bounds"
+)
+verdict_names <- c("accuracy_standard", "precision_standard", "n_distinguishable", "zero_dose_within_5", "zero_dose_relative")
+
+# the verdicts of every method and country from a comparison with the household survey
+method_verdicts <- function(performance) {
+  performance |>
+    mutate(method = str_to_lower(as.character(method)), primary = antigen != "Zero-dose") |>
+    summarise(
+      accuracy_standard = all(abs(difference_pp[primary]) <= 10),
+      precision_standard = all(100 * (ci_upper - ci_lower)[primary] <= 10 + 1e-9),
+      n_distinguishable = sum(!not_different[primary]),
+      zero_dose_within_5 = abs(difference_pp[!primary]) <= 5,
+      zero_dose_relative = abs(difference_pp[!primary]) <= min(5, 25 * ref_estimate[!primary]),
+      .by = c(country, method)
+    ) |>
+    mutate(across(all_of(verdict_names), as.character)) |>
+    pivot_longer(all_of(verdict_names), names_to = "verdict")
+}
+baseline_performance <- phase1_performance(estimates, counts)
+
+# a variance basis replaces one arm's SE and interval (count-based for a boundary arm)
+basis_verdicts <- function(country, method, se, z) {
+  p <- baseline_performance
+  for (i in which(p$country == country & p$method == str_to_upper(method))) {
+    a <- as.character(p$antigen[[i]])
+    interval <- if (se[[a]] == 0 || p$estimate[[i]] %in% c(0, 1)) rep(p$estimate[[i]], 2) else wilson_interval(p$estimate[[i]], se[[a]], z[[a]])
+    arm <- boundary_arm(p$estimate[[i]], se[[a]], interval[[1]], interval[[2]], p$n_domain[[i]], p$n_events[[i]])
+    difference <- newcombe_interval(p$estimate[[i]], arm$ci_lower, arm$ci_upper, p$ref_estimate[[i]], p$ref_lower_used[[i]], p$ref_upper_used[[i]])
+    p$not_different[[i]] <- difference$lower <= 0 & difference$upper >= 0
+    p$ci_lower[[i]] <- interval[[1]]
+    p$ci_upper[[i]] <- interval[[2]]
+  }
+  method_verdicts(p)
+}
+
+verdict_variants <- bind_rows(
+  variants |>
+    filter(analysis %in% verdict_analyses, str_detect(sample, "phase1")) |>
+    mutate(analysis = factor(analysis, levels = verdict_analyses)) |>
+    group_by(analysis, sample, variant) |>
+    group_modify(\(rows, key) {
+      swapped <- rows_update(
+        estimates,
+        rows |> mutate(sample = key$sample, antigen = factor(antigen, levels = levels(estimates$antigen))) |> select(sample, antigen, estimate, standard_error, ci_lower, ci_upper),
+        by = c("sample", "antigen")
+      )
+      method_verdicts(phase1_performance(swapped, counts))
+    }) |>
+    ungroup() |>
+    # variants in the order they were run
+    arrange(analysis, match(sample, study_samples), match(variant, unique(variants$variant))) |>
+    mutate(analysis = as.character(analysis)),
+  expand_grid(basis = c("gile_ss", "seed_chain", "baraff_tree"), country = c("eth", "som")) |>
+    pmap(\(basis, country) {
+      widths <- filter(variance$rds_ci_width, .data$country == .env$country)
+      se <- set_names(widths$standard_error * widths[[str_c(basis, "_multiplier")]], outcome_keys[widths$outcome])
+      basis_verdicts(country, "rds", se, set_names(rep(1.96, length(se)), names(se))) |> mutate(analysis = basis, sample = str_c(.env$country, "_phase1_rds"), variant = basis)
+    }) |>
+    list_rbind(),
+  map(c("eth", "som"), \(country) {
+    v <- filter(variance$vbs_venue_day, .data$country == .env$country)
+    se <- set_names(pmax(v$standard_error_venue_day, v$standard_error_caregiver), outcome_keys[v$outcome])
+    basis_verdicts(country, "vbs", se, set_names(qt(0.975, v$df_venue_day), names(se))) |> mutate(analysis = "venue_day", sample = str_c(.env$country, "_phase1_vbs"), variant = "venue_day")
+  }) |>
+    list_rbind()
+) |>
+  mutate(variant = str_c(sample, "|", variant))
+
+# per analysis: whether any variant changes a verdict, and the first that does
+verdict_baseline <- method_verdicts(baseline_performance) |> rename(baseline_value = value)
+verdict_changes <-
+  verdict_variants |>
+  left_join(verdict_baseline, by = c("country", "method", "verdict")) |>
+  mutate(analysis = factor(analysis, levels = unique(analysis))) |>
+  summarise(
+    n_variants = n_distinct(variant), changes = any(value != baseline_value),
+    first_variant_changing = variant[value != baseline_value][1], value_under_first_variant = value[value != baseline_value][1],
+    values_across_variants = paste(sort(unique(value)), collapse = "; "),
+    .by = c(country, method, analysis, verdict, baseline_value)
+  )
+verdict_changes <-
+  bind_rows(
+    verdict_changes,
+    verdict_changes |>
+      arrange(analysis) |>
+      summarise(
+        first = str_c(analysis[changes], ": ", first_variant_changing[changes])[1], first_value = value_under_first_variant[changes][1],
+        changes = any(changes), .by = c(country, method, verdict, baseline_value)
+      ) |>
+      transmute(
+        country, method, analysis = "any_analysis", verdict, baseline_value, n_variants = n_distinct(str_c(verdict_variants$analysis, verdict_variants$variant)),
+        changes, first_variant_changing = first, value_under_first_variant = first_value
+      )
+  ) |>
+  mutate(analysis = factor(analysis, levels = c(levels(verdict_changes$analysis), "any_analysis"))) |>
+  arrange(country, match(method, c("cbe", "rds", "vbs")), analysis, match(verdict, verdict_names)) |>
+  mutate(analysis = as.character(analysis)) |>
+  select(country, method, analysis, n_variants, verdict, baseline_value, changes, first_variant_changing, value_under_first_variant, values_across_variants)
+
+## Gile SS verdicts ----
+# The Phase 1 RDS difference-test verdicts with the inflated SE (Wilson at 1.96; count-based for a boundary arm).
 rds_cells <-
   phase1_performance(estimates, counts) |>
   filter(method == "RDS") |>
   mutate(antigen = as.character(antigen), sample = paste0(country, "_phase1_rds")) |>
-  left_join(tree_ratios, by = c("sample", "antigen"))
+  left_join(gile_ss_ratios, by = c("sample", "antigen"))
 inflated_se <- pmax(1, rds_cells$se_ratio) * rds_cells$standard_error
 inflated <- map2(rds_cells$estimate, inflated_se, wilson_interval)
 arm <- boundary_arm(rds_cells$estimate, inflated_se, map_dbl(inflated, 1), map_dbl(inflated, 2), rds_cells$n_domain, rds_cells$n_events)
 ref <- boundary_arm(rds_cells$ref_estimate, rds_cells$ref_se, rds_cells$ref_lower, rds_cells$ref_upper, rds_cells$ref_n_domain, rds_cells$ref_n_events)
-tree_interval <- newcombe_interval(rds_cells$estimate, arm$ci_lower, arm$ci_upper, rds_cells$ref_estimate, ref$ci_lower, ref$ci_upper)
-tree_changed <- sum((tree_interval$lower <= 0 & tree_interval$upper >= 0) != rds_cells$not_different)
+gile_ss_interval <- newcombe_interval(rds_cells$estimate, arm$ci_lower, arm$ci_upper, rds_cells$ref_estimate, ref$ci_lower, ref$ci_upper)
+gile_ss_changed <- sum((gile_ss_interval$lower <= 0 & gile_ss_interval$upper >= 0) != rds_cells$not_different)
 
 ## Tipping multiplier ----
-# The multiplier of the RDS standard error at which a distinguishable Phase 1
-# RDS cell would first become not distinguishable (none for a cell already not
-# distinguishable or with a count-based interval).
-# calibration interval of one cell at multiplier m
-calibration_at <- function(cell, m) {
+# The RDS SE multiplier at which a distinguishable Phase 1 RDS cell would first become not distinguishable
+# (none for a cell already not distinguishable or with a count-based interval).
+difference_test_at <- function(cell, m) {
   se <- m * cell$standard_error
   interval <- wilson_interval(cell$estimate, se)
   arm <- boundary_arm(cell$estimate, se, interval[[1]], interval[[2]], cell$n_domain, cell$n_events)
@@ -607,10 +656,10 @@ calibration_at <- function(cell, m) {
 
 # solve for the multiplier at which the interval first reaches zero
 tipping_multiplier <- function(cell) {
-  at_one <- calibration_at(cell, 1)
+  at_one <- difference_test_at(cell, 1)
   if (at_one$boundary || (at_one$lower <= 0 && at_one$upper >= 0)) return(NA_real_)
   bound_at <- \(m) {
-    interval <- calibration_at(cell, m)
+    interval <- difference_test_at(cell, m)
     if (cell$estimate >= cell$ref_estimate) interval$lower else -interval$upper
   }
   high <- 4
@@ -618,18 +667,11 @@ tipping_multiplier <- function(cell) {
   uniroot(bound_at, interval = c(1, high), tol = 1e-10)$root
 }
 rds_cells$tipping <- map_dbl(seq_len(nrow(rds_cells)), \(i) tipping_multiplier(rds_cells[i, ]))
-rds_cells$tree_not_different <- tree_interval$lower <= 0 & tree_interval$upper >= 0
+rds_cells$gile_ss_not_different <- gile_ss_interval$lower <= 0 & gile_ss_interval$upper >= 0
 
 ## Adjustment to reference margins ----
-# The Phase 1 CBE, RDS and VBS samples adjusted to the household survey of
-# their country, and the Phase 2 RDS and VBS samples to the CBE sample of their
-# country, on the caregiver's residence, age band, education, asset ownership
-# and (Ethiopia) religion: by raking, with the raking factors bounded to
-# [0.2, 5], and by regression standardisation, a quasi-binomial model of the
-# outcome predicted onto the reference children.
-# the samples and their references, the bounds on the raking factors, the
-# order in which characteristics are dropped when the bounds cannot be met,
-# and the characteristics of each country
+# Phase 1 methods adjusted to their country's HH, Phase 2 RDS and VBS to its CBE, on residence, age, education,
+# assets and (Ethiopia) religion: raking with factors in [0.2, 5], and quasi-binomial regression standardisation.
 adjust_samples <- tribble(
   ~sample, ~reference,
   "eth_phase1_cbe", "eth_phase1_hh", "eth_phase1_rds", "eth_phase1_hh", "eth_phase1_vbs", "eth_phase1_hh",
@@ -707,11 +749,8 @@ adjust_design <- function(sample, data) {
 }
 
 ## Raking ----
-# Raking by iterative proportional fitting, accepted when it meets the margins
-# with every factor inside the bounds; otherwise the bounded raking problem
-# solved through its dual. A characteristic with one level in the sample and
-# reference combined is left out.
-# bounded raking by its dual: the raking distance continued linearly outside the bounds
+# Raking by iterative proportional fitting when it meets the margins within the bounds, otherwise bounded raking
+# through its dual (distance continued linearly outside the bounds); single-level characteristics are left out.
 bounded_raking <- function(x, w, totals, bounds) {
   low <- log(bounds[1])
   high <- log(bounds[2])
@@ -824,9 +863,8 @@ calibrate <- function(sample_df, reference_df, covariates) {
 }
 
 ## Regression standardisation ----
-# A quasi-binomial model of the outcome on the characteristics, its predictions
-# averaged over the reference children; not converged where a reference
-# category is absent from the sample.
+# A quasi-binomial model of the outcome on the characteristics, averaged over the reference children; not
+# converged where a reference category is absent from the sample.
 regression_standardise <- function(design, reference_df, covariates, field) {
   formula <- reformulate(covariates, response = field)
   fit <- tryCatch(
@@ -843,12 +881,8 @@ regression_standardise <- function(design, reference_df, covariates, field) {
 }
 
 ## Bootstrap ----
-# For CBE and VBS, 500 resamples of the sample's clusters (VBS: respondents)
-# and of the reference clusters, each adjusted on the characteristics of the
-# point estimate; an interval is given only where at least 90% of the
-# resamples produce an estimate. Verdicts on the difference from the reference
-# use the percentile interval of the paired differences.
-# one resample: adjusted, unadjusted and reference estimates
+# CBE and VBS: 500 resamples of the sample's and reference clusters (VBS respondents); an interval only where
+# at least 90% produce an estimate, verdicts from the percentile interval of the paired differences.
 bootstrap_replicate <- function(sample, reference, field, weight, covariates, analysis) {
   cohort <- adjust_cohorts[[sample]]$cohort
   reference_cohort <- adjust_cohorts[[reference]]$cohort
@@ -894,12 +928,8 @@ bootstrap_summary <- function(boot, point) {
 }
 
 ## Adjusted estimates ----
-# Each sample and outcome under both adjustments. RDS raking takes its interval
-# from the standard error of the RDS estimator at the raked weights (Wilson
-# interval); RDS regression standardisation has no interval. The CBE and VBS
-# bootstraps run in parallel, one R session per core but one, each resampled
-# estimate from its own seed.
-# point estimates of one sample on every outcome
+# Each sample and outcome under both adjustments; RDS raking takes the RDS SE at the raked weights, RDS
+# regression standardisation has no interval, and the bootstraps run in parallel with a seed per resample.
 adjusted_points <- pmap(adjust_samples, \(sample, reference) {
   country <- str_sub(sample, 1, 3)
   covariates <- adjust_covariates(country)
@@ -982,10 +1012,8 @@ adjusted <-
   left_join(sample_parts(adjust_samples$sample), by = "sample")
 
 ## Accuracy and agreement after adjustment ----
-# Phase 1: each adjusted estimate against the household survey's primary
-# estimate. Phase 2: the inter-method range with RDS and VBS adjusted, and the
-# RDS minus CBE difference with Newcombe's interval where RDS has one.
-# verdict of each Phase 1 cell
+# Phase 1: each adjusted estimate against HH. Phase 2: the range with RDS and VBS adjusted, and RDS minus CBE
+# with Newcombe's interval where RDS has one.
 adjusted_phase1 <-
   adjusted |>
   filter(phase == 1) |>
@@ -1042,9 +1070,7 @@ adjusted_phase2 <-
 # Tables ----
 
 ## Table 11 ----
-# Somalia Phase 2 RDS: Penta3 and OPV3 with the children of unknown dose count
-# excluded (the primary estimate) and multiply imputed.
-# complete-case (primary) and multiply imputed Somalia Phase 2 RDS estimates
+# Somalia Phase 2 RDS: Penta3 and OPV3 complete-case (primary) and multiply imputed.
 table_11 <-
   bind_rows(
     estimates |> filter(sample == "som_phase2_rds") |> mutate(antigen = as.character(antigen), treatment = "Excluded (complete case)"),
@@ -1059,10 +1085,8 @@ table_11 <-
 save_table(table_11, "output/tables/table_11.csv")
 
 ## Table 13 ----
-# One row per sensitivity analysis: the samples it was run on, the largest
-# change in a primary estimate and where it occurred, and the verdicts that
-# change.
-# the analyses in the order of Methods Table 6, with the analyses each row gathers
+# One row per sensitivity analysis: the samples it ran on, the largest change in a primary estimate and where,
+# and the verdicts that change; in the order of Methods Table 6.
 table_13_rows <- tribble(
   ~label, ~analyses,
   "Multiple imputation of missing antigen values", "imputation",
@@ -1072,7 +1096,7 @@ table_13_rows <- tribble(
   "Photo-corrected household survey (household survey, Phase 1)", "photo_corrected",
   "RDS population-size input", "rds_population_size",
   "RDS wave burn-in", "rds_burn_in",
-  "RDS standard error, recruitment-tree inflation (Phase 1 calibration)", "tree",
+  "RDS standard error, Gile's successive-sampling bootstrap inflation (Phase 1 difference test)", "gile_ss",
   "Unknown dose counts, bounds", "dose_unknown_bounds",
   "Interview period (RDS, Somalia Phase 2)", "late_period_cut",
   "Mobility weights (VBS)", "never_travels;mobility_weighting",
@@ -1113,32 +1137,30 @@ summarise_analysis <- function(label, analyses) {
     Branches = as.character(n_distinct(rows$sample)),
     `Largest change in a primary estimate (pp)` = format_number(top$max_abs_delta_pp),
     Where = paste(describe_sample(top$sample), describe_variant(top$variant), if_else(top$max_delta_antigen == "Zero-dose", "zero-dose prevalence", top$max_delta_antigen), sep = ", "),
-    `Phase 1 calibration verdicts changed` = as.character(n_distinct(unlist(rows$calibration))),
+    `Phase 1 difference-test verdicts changed` = as.character(n_distinct(unlist(rows$difference_test))),
     `Phase 2 agreement verdicts changed` = if (label == table_13_rows$label[[5]]) "–" else as.character(n_distinct(unlist(rows$agreement))),
     `Order of point RMSEs changed` = if (length(rank) > 0) sprintf("Yes (%s)", paste(rank_words[rank], collapse = ", ")) else "No"
   )
 }
 
-# the recruitment-tree row: a variance-only change, Phase 1 only
-tree_row <- tibble(
+# the Gile SS row: a variance-only change, Phase 1 only
+gile_ss_row <- tibble(
   `Analysis (Methods Table 6)` = table_13_rows$label[[8]], Branches = "2",
   `Largest change in a primary estimate (pp)` = "0.0", Where = "–",
-  `Phase 1 calibration verdicts changed` = as.character(tree_changed),
+  `Phase 1 difference-test verdicts changed` = as.character(gile_ss_changed),
   `Phase 2 agreement verdicts changed` = "–", `Order of point RMSEs changed` = "No"
 )
 
 # one row per analysis
 table_13 <-
-  pmap(table_13_rows, \(label, analyses) if (analyses == "tree") tree_row else summarise_analysis(label, analyses)) |>
+  pmap(table_13_rows, \(label, analyses) if (analyses == "gile_ss") gile_ss_row else summarise_analysis(label, analyses)) |>
   list_rbind()
 
 save_table(table_13, "output/tables/table_13.csv")
 
 ## Annex Table H1 ----
-# Third-dose completion among children with a first pentavalent dose, and the
-# documentary brackets for Penta3 and zero-dose prevalence, in the samples that
-# recorded where each answer came from.
-# documentary bracket of each sample and outcome
+# Penta3 among children with Penta1, and the documentary brackets for Penta3 and zero-dose, where the source
+# of each answer was recorded.
 brackets <-
   card_documented |>
   select(sample, antigen, variant, estimate) |>
@@ -1167,9 +1189,7 @@ table_H01 <-
 save_table(table_H01, "output/tables/table_H01.csv")
 
 ## Annex Table H3 ----
-# Household-survey coverage as recorded and after the confirmed photograph
-# corrections, with the bounds for Penta3 and OPV3.
-# bounds as a range of point estimates
+# HH coverage as recorded and after the confirmed photograph corrections, with the Penta3 and OPV3 bounds.
 bound_ranges <-
   photo_bounds |>
   select(sample, antigen, bound, estimate) |>
@@ -1195,10 +1215,8 @@ table_H03 <-
 save_table(table_H03, "output/tables/table_H03.csv")
 
 ## Annex Table H4 ----
-# Penta3 and OPV3 with the unknown children excluded (the primary estimate),
-# counted as below the third dose, and counted as at it, by sample; Somalia
-# Phase 2 RDS with its 95% CI.
-# the three treatments of each sample and antigen
+# Penta3 and OPV3 with unknown children excluded (primary), below the third dose and at it;
+# Somalia Phase 2 RDS with its 95% CI.
 unknown_values <-
   bind_rows(
     estimates |> filter(antigen %in% c("Penta3", "OPV3")) |> mutate(antigen = as.character(antigen), variant = "complete"),
@@ -1228,10 +1246,8 @@ table_H04 <-
 save_table(table_H04, "output/tables/table_H04.csv")
 
 ## Annex Table H5 ----
-# Phase 1 RDS calibration verdicts on the primary antigens at the primary
-# standard error and at the recruitment-tree ratio, with the multiplier at
-# which each verdict would change.
-# one row per country and antigen
+# Phase 1 RDS difference-test verdicts at the primary SE and the Gile SS bootstrap ratio, with the
+# multiplier at which each would change.
 table_H05 <-
   rds_cells |>
   filter(antigen != "Zero-dose") |>
@@ -1239,18 +1255,16 @@ table_H05 <-
     Country = country_labels[country],
     Antigen = antigen,
     `Difference from HH (pp)` = format_signed(difference_pp),
-    `Recruitment-tree ratio` = if_else(se_ratio < 1, paste(format_number(se_ratio, 2), "(1 applied)"), format_number(se_ratio, 2)),
+    `Gile SS bootstrap ratio` = if_else(se_ratio < 1, paste(format_number(se_ratio, 2), "(1 applied)"), format_number(se_ratio, 2)),
     `Verdict, primary standard error` = verdict_label(!not_different),
-    `Verdict at the recruitment-tree ratio` = verdict_label(!tree_not_different),
+    `Verdict at the Gile SS bootstrap ratio` = verdict_label(!gile_ss_not_different),
     `Multiplier at which the verdict would change` = format_number(tipping, 2)
   )
 
 save_table(table_H05, "output/tables/table_H05.csv")
 
 ## Annex Table H6 ----
-# Phase 1 VBS coverage under the alternative treatments of the mobility
-# weights and of the venue towns, with the household survey as reference.
-# estimates and children of each analysis
+# Phase 1 VBS coverage under the alternative mobility weights and venue towns, with HH as reference.
 vbs_rows <-
   bind_rows(
     estimates |> filter(sample %in% vbs_samples) |> mutate(antigen = as.character(antigen), variant = "weighted"),
@@ -1285,11 +1299,8 @@ table_H06 <-
 save_table(table_H06, "output/tables/table_H06.csv")
 
 ## Annex Table I1 ----
-# Phase 1 RMSE over the primary antigens against the household survey,
-# unadjusted and adjusted (with the change from unadjusted), and the primary
-# antigens not distinguishable from it; a double dagger where no adjusted
-# primary antigen has an interval.
-# a signed change with a plus sign when positive
+# Phase 1 RMSE against HH unadjusted and adjusted (with the change) and the antigens not distinguishable;
+# a double dagger where no adjusted primary antigen has an interval.
 format_change <- function(x) if_else(round_half_up(x) > 0, paste0("+", format_number(x)), format_signed(x))
 
 # adjusted cells across columns
@@ -1319,9 +1330,7 @@ table_I01 <-
 save_table(table_I01, "output/tables/table_I01.csv")
 
 ## Annex Table I2 ----
-# The characteristics each calibration used, the share of raking factors at
-# each bound, and the outcomes with an adjusted interval, by sample.
-# describe a set of characteristics or outcomes
+# The characteristics each raking used, the share of factors at each bound, and the outcomes with an interval.
 margin_labels <- c(residence = "residence", age_band = "caregiver age", education_stage = "caregiver education", wealth_grp = "asset ownership", religion_grp = "religion")
 describe_margins <- function(used, country) {
   all <- adjust_covariates(country)
@@ -1357,10 +1366,8 @@ table_I02 <-
 save_table(table_I02, "output/tables/table_I02.csv")
 
 ## Annex Table I3 ----
-# Phase 2 inter-method range and RDS minus CBE, unadjusted and with RDS and
-# VBS adjusted to the CBE margins; an asterisk marks RDS distinguishable from
-# CBE (no interval, so no verdict, under regression standardisation).
-# one row per country and outcome
+# Phase 2 range and RDS minus CBE, unadjusted and with RDS and VBS adjusted to CBE; an asterisk marks RDS
+# distinguishable from CBE (no verdict under regression standardisation).
 table_I03 <-
   adjusted_phase2 |>
   mutate(
@@ -1379,3 +1386,8 @@ table_I03 <-
   )
 
 save_table(table_I03, "output/tables/table_I03.csv")
+
+# Save ----
+
+dir.create("output/results", showWarnings = FALSE, recursive = TRUE)
+write_csv(verdict_changes, "output/results/phase1_verdict_changes.csv")

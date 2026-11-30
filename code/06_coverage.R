@@ -1,6 +1,7 @@
-# 04_coverage.R
+# 06_coverage.R
 # Phase 1 coverage and zero-dose prevalence by country and method
-# Reproduces: Table 8, Figure 11, Annex Tables G1-G10, Annex Figures G1-G5
+# Reproduces: Table 8, Figure 11, Annex Tables G1-G10, Annex Figures G1-G5;
+# writes conventional OPV3 to output/results/
 
 # Setup ----
 
@@ -10,8 +11,8 @@ source("code/functions.R")
 
 # Data ----
 
-estimates <- read_rds("data/clean/estimates.rds")
-frames <- read_rds("data/clean/frames.rds")
+estimates <- read_rds("output/clean/estimates.rds")
+frames <- read_rds("output/clean/frames.rds")
 
 # the fourteen samples' directly reported children
 cohorts <- imap(frames[study_samples], direct_cohort)
@@ -21,20 +22,54 @@ cluster_samples <- c("eth_phase1_hh", "eth_phase1_cbe", "eth_phase2_cbe", "som_p
 
 # Analysis ----
 
+# a percentage with its 95% CI, the bounds joined by a hyphen
+format_ci_hyphen <- function(estimate, lower, upper) {
+  sprintf("%s (%s-%s)", format_number(100 * estimate), format_number(100 * lower), format_number(100 * upper))
+}
+
+## Estimates for any outcome column ----
+# Each sample's own estimator applied to derived 0/1/NA columns (domain estimates: missing children stay in the
+# design); RDS draws a seed per column, and an estimate that cannot be computed is missing.
+estimate_fields <- function(cohort, sample, fields, tracking = NULL) {
+  method <- str_extract(sample, "[a-z]+$")
+  safe <- \(f) tryCatch(f(), error = \(e) tibble(estimate = NA_real_, standard_error = NA_real_, ci_lower = NA_real_, ci_upper = NA_real_))
+  if (method == "rds") {
+    nodes <- rds_network(cohort, fields, tracking = tracking)
+    design <- as.rds.data.frame(
+      nodes,
+      id = "id_participant_calc", recruiter.id = "id_referring",
+      network.size = "degree", population.size = population_size[[sample]]
+    )
+    return(map(fields, \(field) {
+      seed <- derived_seed(sample_seed(sample), paste0("rds_outcome/", field))
+      safe(\() rds_proportion(design, cohort, field, population_size[[sample]], seed)) |>
+        mutate(n_observed = sum(!is.na(cohort[[field]])))
+    }) |>
+      list_rbind() |>
+      mutate(field = fields, .before = 1))
+  }
+  if (method == "vbs") {
+    cohort$weight <- vbs_weight(cohort, sample)
+    design <- svydesign(id = ~record_ix, weights = ~weight, data = cohort)
+  } else {
+    if (method == "cbe") cohort <- mutate(cohort, cluster_id = cluster, record_ix = record_id)
+    design <- svydesign(id = ~ cluster_id + record_ix, weights = ~weight, nest = TRUE, data = mutate(cohort, weight = 1))
+  }
+  map(fields, \(field) safe(\() survey_proportion(design, field)) |> mutate(n_observed = sum(!is.na(cohort[[field]])))) |>
+    list_rbind() |>
+    mutate(field = fields, .before = 1)
+}
+
 ## Phase 1 estimates ----
-# The three primary antigens and zero-dose prevalence for the four methods,
-# in report order.
-# keep the Phase 1 primary outcomes
+# The three primary antigens and zero-dose prevalence for the four methods, in report order.
 phase1 <-
   estimates |>
   filter(phase == 1, antigen %in% primary_outcomes) |>
   mutate(antigen = fct_drop(fct_relevel(antigen, primary_outcomes)))
 
 ## Antigen missingness ----
-# Children with a recorded status for each antigen, and the two reasons a
-# status is missing: the caregiver did not know whether the child had received
-# the vaccine, or did not know the number of doses.
-# count recorded values and the reasons for missing ones
+# Children with a recorded status per antigen, and the two reasons one is missing: vaccination or
+# number of doses not known.
 missingness <- imap(cohorts, \(cohort, sample) {
   recorded <- map_int(antigen_outcomes[c("Penta1", "Penta3", "OPV1", "OPV3", "MCV1", "MCV2")], \(field) sum(!is.na(cohort[[field]])))
   not_known <- map_int(c(penta = "penta_n", opv = "opv_n", measles = "measles_n"), \(field) sum(cohort[[field]] %in% "Vacc Unk"))
@@ -44,14 +79,8 @@ missingness <- imap(cohorts, \(cohort, sample) {
   list_rbind()
 
 ## Timeliness ----
-# Age at each dose against the schedule (6, 10 and 14 weeks for Penta and OPV,
-# 9 and 15 months for MCV): on time within 2 months either side, late beyond.
-# The k-th dose of a vaccine is the child's k-th dated dose (for OPV, the
-# birth dose included).
-# The forms give the age in days at each dose, to the day in CBE and Phase 2
-# and to the month in the Phase 1 household survey, RDS and VBS (birth and dose
-# months read at their middle in Ethiopia and at the 15th in Somalia).
-# the doses, their schedule age (months) and the receipt indicator
+# Age at each dose against the schedule (Penta, OPV 6/10/14 weeks; MCV 9/15 months), on time within 2 months;
+# the k-th dose is the k-th dated dose (OPV birth dose included). Phase 1 HH, RDS, VBS dates are to the month.
 doses <- tibble(
   dose = c("penta_1", "penta_2", "penta_3", "opv_1", "opv_2", "opv_3", "mcv_1", "mcv_2"),
   family = c("penta", "penta", "penta", "opv", "opv", "opv", "measles", "measles"),
@@ -115,10 +144,8 @@ source_offsets <-
   mutate(pct = n / sum(n), .by = c(sample, dose, arm))
 
 ## Per-cluster coverage ----
-# Coverage in each visited cluster of the household survey and CBE, the
-# estimate with each cluster left out, and whether the cluster's count lies
-# outside the 95% and 99.8% binomial limits around the sample estimate.
-# HH and CBE use equal weights, so each is a share of children.
+# Coverage in each visited HH and CBE cluster (equal weights, so a share of children), the estimate with each
+# cluster left out, and whether the count lies outside the 95% and 99.8% binomial limits.
 cluster_coverage <- map(cluster_samples, \(sample) {
   cohort <- cohorts[[sample]]
   cohort$cluster <- if (str_detect(sample, "hh")) cohort$cluster_id else cohort$cluster
@@ -148,13 +175,8 @@ cluster_coverage <- map(cluster_samples, \(sample) {
   left_join(sample_parts(cluster_samples), by = "sample")
 
 ## Dropout between doses ----
-# Retention on each step is the share of children with the first dose who
-# also had the later one, estimated by each sample's own estimator among the
-# children with the first dose; dropout is 100% minus retention. Penta1 to
-# MCV1 is not nested, so the share of children with MCV1 but no Penta1 is
-# estimated beside it. A child whose dose count is unknown on an antigen of a
-# step (Penta3, OPV3 or MCV2) is left out of that step.
-# the three steps and the doses they join
+# Retention: children with the first dose who had the later one, by each sample's estimator (dropout = 100% minus);
+# MCV1 without Penta1 is estimated beside it; an unknown dose count leaves a child out of that step.
 dropout_steps <- tibble(
   step = c("penta1_to_penta3", "opv1_to_opv3", "penta1_to_mcv1"),
   first = c("penta_1p_clean", "opv_1p_clean", "penta_1p_clean"),
@@ -185,7 +207,7 @@ add_dropout_columns <- function(cohort) {
 dropout_fields <- c(paste0("dropoff_ret_", dropout_steps$step), "dropoff_mcv1_without_penta1")
 
 # estimate each step in each sample, with the counts behind it
-tracking <- read_rds("data/clean/rds_tracking.rds")
+tracking <- read_rds("output/clean/rds_tracking.rds")
 dropout <- imap(cohorts, \(cohort, sample) {
   cohort <- add_dropout_columns(cohort)
   estimate_fields(cohort, sample, dropout_fields, tracking = if (sample == "som_phase2_rds") tracking) |>
@@ -207,10 +229,8 @@ arm <- boundary_arm(dropout$estimate, dropout$standard_error, dropout$ci_lower, 
 dropout <- mutate(dropout, boundary = arm$flag, ci_lower_used = arm$ci_lower, ci_upper_used = arm$ci_upper)
 
 ## Dropout compared between methods ----
-# Phase 1 compares each method with the household survey and Phase 2 each pair
-# of methods, with Newcombe's interval for the difference. The dropout
-# difference is minus the retention difference.
-# the comparisons, in report order
+# Phase 1 compares each method with HH, Phase 2 each pair of methods, with Newcombe's interval;
+# the dropout difference is minus the retention difference.
 dropout_pairs <- tibble(
   country = rep(c("eth", "som", "eth", "som"), each = 3),
   phase = rep(c(1L, 1L, 2L, 2L), each = 3),
@@ -254,12 +274,9 @@ dropout_summary <-
   )
 
 ## Subgroups and places ----
-# Coverage within groups of children (residence, child sex, caregiver
-# education and, for HH and CBE, the place of the cluster; the settlement
-# groups of Somalia Phase 2 CBE), each estimated by the sample's own estimator
-# with the other children left out inside the design. A missing or declined
-# answer is a group of its own.
-cluster_places <- read_rds("data/clean/cluster_places.rds")
+# Coverage within groups (residence, child sex, education, cluster place for HH and CBE, Somalia Phase 2 CBE
+# settlements), others left out inside the design; a missing or declined answer is a group of its own.
+cluster_places <- read_rds("output/clean/cluster_places.rds")
 
 # the groups each variable can take, in display order
 group_levels <- list(
@@ -329,14 +346,8 @@ subgroups <-
   left_join(sample_parts(study_samples), by = "sample")
 
 ## Suppression and count-based intervals ----
-# An estimate is suppressed below 25 children with the outcome recorded or, for
-# HH and CBE, fewer than 2 clusters, and cautioned at 25 to 49 children or 2 to
-# 4 clusters. An estimate of 0% or 100% takes the Wilson interval on the
-# unweighted counts. With fewer than 5 children with or without the outcome,
-# or 2 to 4 clusters, the interval is the wider of the design-based and the
-# count-based one; a weighted estimate outside the count-based interval keeps
-# its own.
-# flag each estimate and choose its interval
+# Suppressed below 25 children or 2 clusters, cautioned at 25-49 children or 2-4 clusters; 0% or 100%, or fewer
+# than 5 with or without the outcome, use the count-based Wilson interval (the wider of the two where both apply).
 subgroups <-
   subgroups |>
   mutate(
@@ -355,10 +366,8 @@ subgroups <-
   )
 
 ## Differences between groups ----
-# Urban minus rural, female minus male, each pair of education levels and each
-# pair of settlement groups, within a sample and outcome, with Newcombe's
-# interval on the intervals shown; both groups must have an estimate.
-# the pairs compared
+# Urban minus rural, female minus male, and each pair of education levels or settlement groups, with
+# Newcombe's interval on the intervals shown; both groups must have an estimate.
 group_pairs <- bind_rows(
   tibble(variable = "residence", level_a = "Urban", level_b = "Rural"),
   tibble(variable = "child_sex", level_a = "Female", level_b = "Male"),
@@ -382,6 +391,48 @@ comparisons <-
     better = if_else(variable == "education", -1, 1) * if_else(antigen == "Zero-dose", -1, 1) * difference_pp > 0
   )
 
+## Conventional OPV3 ----
+# OPV3 without the birth dose: a child's earliest OPV dose given in the month of
+# birth (within 14 days where both dates carry the day) is not counted.
+opv3_conventional <- map(str_subset(study_samples, "phase1"), \(sample) {
+  cohort <- cohorts[[sample]]
+  first_age <- cohort |> select(opv_d1_age_days, opv_d2_age_days, opv_d3_age_days, opv_d4_age_days) |> as.matrix() |> apply(1, \(x) if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE))
+  # Phase 1 CBE dates carry the day, the other Phase 1 forms the month (both anchored alike, so a birth-month dose is 0 days)
+  day_precision <- str_detect(sample, "cbe")
+  birth_dose <- if (day_precision) first_age <= 14 else abs(first_age) < 1
+  # a first dose dated before birth is a date error: its birth-dose status is unknown
+  birth_dose[!is.na(first_age) & (if (day_precision) first_age < 0 else first_age <= -1)] <- NA
+  doses <- unname(c("1" = 1, "2" = 2, "3" = 3, "4+" = 4)[as.character(cohort$opv_n)])
+  study <- cohort$opv_3p_clean
+  three_plus <- !is.na(study) & study == 1
+  stopifnot(!any(three_plus & is.na(doses)))
+  # an unknown birth dose counts as absent for the upper bound and present for the lower
+  conventional <- \(b) case_when(is.na(study) ~ NA_real_, study == 0 ~ 0, .default = as.numeric(doses - b >= 3))
+  definitions <- list(study = study, upper = conventional(coalesce(birth_dose, FALSE)), lower = conventional(coalesce(birth_dose, TRUE)))
+  # each definition replaces opv_3p_clean, so RDS draws the primary OPV3 seed for all three
+  fits <- map(definitions, \(values) estimate_fields(mutate(cohort, opv_3p_clean = values), sample, "opv_3p_clean"))
+  stopifnot(abs(fits$study$estimate - estimates$estimate[estimates$sample == sample & estimates$antigen == "OPV3"]) < 1e-9)
+  tibble(
+    sample, estimate_study_pct = 100 * fits$study$estimate, ci_lower_study_pct = 100 * fits$study$ci_lower, ci_upper_study_pct = 100 * fits$study$ci_upper,
+    estimate_conventional_upper_pct = 100 * fits$upper$estimate, ci_lower_conventional_upper_pct = 100 * fits$upper$ci_lower,
+    ci_upper_conventional_upper_pct = 100 * fits$upper$ci_upper, estimate_conventional_lower_pct = 100 * fits$lower$estimate,
+    ci_lower_conventional_lower_pct = 100 * fits$lower$ci_lower, ci_upper_conventional_lower_pct = 100 * fits$lower$ci_upper,
+    n_counted_study = sum(!is.na(study)), n_with_three_plus_doses = sum(three_plus),
+    n_birth_dose_removed = sum(three_plus & coalesce(birth_dose, FALSE) & doses - 1 < 3), n_birth_dose_unknown = sum(three_plus & is.na(birth_dose)),
+    date_precision = if (day_precision) "day" else "month"
+  )
+}) |>
+  list_rbind() |>
+  left_join(sample_parts(str_subset(study_samples, "phase1")), by = "sample") |>
+  mutate(
+    difference_upper_vs_study_pp = estimate_conventional_upper_pct - estimate_study_pct,
+    difference_from_hh_study_pp = estimate_study_pct - estimate_study_pct[method == "hh"],
+    difference_from_hh_conventional_upper_pp = estimate_conventional_upper_pct - estimate_conventional_upper_pct[method == "hh"],
+    difference_from_hh_conventional_lower_pp = estimate_conventional_lower_pct - estimate_conventional_lower_pct[method == "hh"],
+    .by = country
+  ) |>
+  select(country, method, starts_with("estimate_study"), starts_with("ci_"), everything(), -sample, -phase)
+
 # Tables ----
 
 ## Table 8 ----
@@ -402,9 +453,7 @@ table_08 <-
 save_table(table_08, "output/tables/table_08.csv")
 
 ## Annex Table G1 ----
-# Children, children with a recorded value n (%) per antigen, and the counts
-# of the two reasons for a missing value, one row per sample.
-# label each sample as country, phase and method
+# Children, children with a recorded value n (%) per antigen, and the two reasons for a missing value.
 sample_label <- \(sample) {
   parts <- sample_parts(sample)
   str_c(country_labels[parts$country], ", ", parts$phase, ", ", method_labels[parts$method])
@@ -427,9 +476,7 @@ table_G01 <-
 save_table(table_G01, "output/tables/table_G01.csv")
 
 ## Annex Table G2 ----
-# Visited clusters, children, the median and range of children per cluster,
-# and the clusters with fewer than 10 children.
-# summarise the children per cluster
+# Visited clusters, children, median and range of children per cluster, and clusters with fewer than 10.
 table_G02 <-
   cluster_coverage |>
   filter(antigen == "Penta3") |>
@@ -449,10 +496,8 @@ table_G02 <-
 save_table(table_G02, "output/tables/table_G02.csv")
 
 ## Annex Table G3 ----
-# Per sample and outcome: the sample estimate, the median and range of
-# cluster coverage, the clusters outside the binomial limits, and the cluster
-# whose omission changes the estimate most.
-# signed change in pp to two decimals, with the cluster
+# Sample estimate, median and range of cluster coverage, clusters outside the binomial limits, and the
+# cluster whose omission changes the estimate most.
 loo_label <- \(delta, cluster) sprintf("%s%.2f pp (cluster %s)", if_else(delta < 0, "-", "+"), abs(delta), cluster)
 
 # summarise each sample and outcome
@@ -478,10 +523,8 @@ table_G03 <-
 save_table(table_G03, "output/tables/table_G03.csv")
 
 ## Annex Table G4 ----
-# Comparisons between groups by dimension and method, pooled over countries
-# and phases: those made, those distinguishable from zero and, of these,
-# those with better coverage in the urban, female or more educated group.
-# count the comparisons
+# Group comparisons by dimension and method, pooled: made, distinguishable from zero, and of these
+# with better coverage in the urban, female or more educated group.
 dimension_labels <- c(residence = "Residence", child_sex = "Child sex", education = "Caregiver education", settlement = "Settlement")
 g4_counts <- \(data) summarise(data, comparisons = n(), better = sum(distinguishable & better), distinguishable = sum(distinguishable), .by = c(variable, method))
 table_G04 <-
@@ -504,12 +547,8 @@ table_G04 <-
 save_table(table_G04, "output/tables/table_G04.csv")
 
 ## Annex Tables G5 to G8 ----
-# Percentage (95% CI) for each group, with the children in it and, for HH and
-# CBE, the clusters it spans. A cautioned estimate is in parentheses with its
-# interval in square brackets; a dagger marks an interval widened to the
-# count-based one and a double dagger an estimate of 0% or 100%. Rows whose
-# four estimates are all suppressed are left out.
-# format one estimate
+# Percentage (95% CI), children and (HH, CBE) clusters per group; caution in parentheses, a dagger for a
+# count-widened interval, a double dagger for 0% or 100%; rows suppressed throughout are left out.
 format_group <- function(estimate, lower, upper, caution, widened, boundary) {
   mark <- if_else(boundary, "‡", if_else(widened, "†", ""))
   value <- if_else(
@@ -595,10 +634,8 @@ table_G08 <-
 save_table(table_G08, "output/tables/table_G08.csv")
 
 ## Annex Table G9 ----
-# Difference in dropout on each step, and in the share with MCV1 but no
-# Penta1 (pp, first method minus second, 95% CI); a dagger marks a comparison
-# with a count-based interval.
-# format the differences, one column per step
+# Difference in dropout per step and in MCV1 without Penta1 (pp, first minus second, 95% CI);
+# a dagger marks a count-based interval.
 table_G09 <-
   dropout_comparisons |>
   mutate(
@@ -613,10 +650,8 @@ table_G09 <-
 save_table(table_G09, "output/tables/table_G09.csv")
 
 ## Annex Table G10 ----
-# Mean absolute difference in dropout and in end-dose coverage between two
-# methods, with the steps not distinguishable and those with a count-based
-# interval.
-# format the summary of each comparison
+# Mean absolute difference in dropout and end-dose coverage between two methods, with the steps not
+# distinguishable and those with a count-based interval.
 table_G10 <-
   dropout_summary |>
   transmute(
@@ -633,16 +668,13 @@ save_table(table_G10, "output/tables/table_G10.csv")
 # Figures ----
 
 ## Figure 11 ----
-# Each method's estimate and 95% CI against the household survey's estimate
-# and 95% CI.
-# create forest plot
+# Each method's estimate and 95% CI against the household survey's.
 figure_11 <- coverage_forest(phase1, phase = 1)
 save_figure(figure_11, "output/figures/figure_11.png", height_cm = 11)
 
 ## Annex Figure G1 ----
-# Coverage of the six antigens as a heat map, one row per method within each
-# country and phase; labels are white on the darker half of the scale.
-# arrange the estimates by country and phase
+# Coverage of the six antigens as a heat map, a row per method within country and phase; labels are
+# white on the darker half of the scale.
 six_antigens <-
   estimates |>
   filter(antigen != "Zero-dose") |>
@@ -678,10 +710,7 @@ figure_G1 <-
 save_figure(figure_G1, "output/figures/figure_G1.png", height_cm = 15)
 
 ## Annex Figure G2 ----
-# Share of each dose given on time, given late and without a recorded date,
-# one bar per sample (country, phase, method) and one panel per dose, with a
-# gap between country-phase groups.
-# the three segments of each bar
+# Share of each dose on time, late and undated, a bar per sample and a panel per dose.
 dose_labels <- c(penta_1 = "Penta1", penta_2 = "Penta2", penta_3 = "Penta3", opv_1 = "OPV1", opv_2 = "OPV2", opv_3 = "OPV3", mcv_1 = "MCV1", mcv_2 = "MCV2")
 timeliness_colours <- c(Timely = "#2F6FA3", Late = accent_colour, Undated = "#D5D5DB")
 timeliness_bars <-
@@ -725,10 +754,8 @@ figure_G2 <-
 save_figure(figure_G2, "output/figures/figure_G2.png", height_cm = 17)
 
 ## Annex Figure G3 ----
-# Age at each dose in 15-day bins, CBE in Ethiopia: doses dated from the card
-# above the axis and from recall below, with the scheduled age as a line;
-# each row's axis is symmetric about zero.
-# mirror the recall bins below the axis
+# Age at each dose in 15-day bins, Ethiopia CBE: card-dated above the axis, recall below, with the
+# scheduled age as a line.
 offsets_plotted <-
   source_offsets |>
   arrange(match(sample, c("eth_phase1_cbe", "eth_phase2_cbe")), match(dose, names(dose_labels)), arm, bin) |>
@@ -762,11 +789,8 @@ figure_G3 <-
 save_figure(figure_G3, "output/figures/figure_G3.png", height_cm = 20)
 
 ## Annex Figure G4 ----
-# Coverage in each cluster, one row per sample: points sized by the children
-# with the outcome recorded and hollow under 10, with the sample estimate and
-# 95% CI over each row. Points are spread vertically by a fixed sequence,
-# larger clusters first.
-# place the cluster points
+# Coverage in each cluster, a row per sample: points sized by children (hollow under 10), spread
+# vertically by a fixed sequence, under the sample estimate and 95% CI.
 cluster_rows <- c(
   eth_phase1_hh = "Ethiopia Phase 1 HH", eth_phase1_cbe = "Ethiopia Phase 1 CBE", eth_phase2_cbe = "Ethiopia Phase 2 CBE",
   som_phase1_hh = "Somalia Phase 1 HH", som_phase1_cbe = "Somalia Phase 1 CBE", som_phase2_cbe = "Somalia Phase 2 CBE"
@@ -812,10 +836,7 @@ figure_G4 <-
 save_figure(figure_G4, "output/figures/figure_G4.png", height_cm = 14)
 
 ## Annex Figure G5 ----
-# Dropout on each step with its 95% CI, methods side by side within each step;
-# rows are countries and columns phases, and an open point marks a count-based
-# interval.
-# place each method's point within its step
+# Dropout per step with its 95% CI, methods side by side; an open point marks a count-based interval.
 dropout_points <-
   dropout |>
   filter(metric == "retention") |>
@@ -862,3 +883,8 @@ figure_G5 <-
   theme(panel.grid.major.y = element_blank(), panel.spacing.y = unit(2, "lines"))
 
 save_figure(country_divider(figure_G5, 12), "output/figures/figure_G5.png", height_cm = 12)
+
+# Save ----
+
+dir.create("output/results", showWarnings = FALSE, recursive = TRUE)
+write_csv(opv3_conventional, "output/results/opv3_conventional_phase1.csv")

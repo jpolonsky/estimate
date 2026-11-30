@@ -28,224 +28,14 @@ primary_outcomes <- c("Penta3", "OPV3", "MCV1", "Zero-dose")
 
 antigen_fields <- c("opv_1p_clean", "opv_3p_clean", "penta_1p_clean", "penta_3p_clean", "measles_1p_clean", "measles_2p_clean")
 
-# Labels ----
-
-## Participation status ----
-# A respondent who agreed and reported at least one eligible child (own or in
-# the network module) is enrolled. A missing consent answer counts as enrolled
-# only when the interview went on past consent.
-classify_consent <- function(main, progressed) {
-  consent <- str_to_lower(str_trim(as.character(main$consent)))
-  own_children <- coalesce(as.numeric(as.character(main$hh_child_num)), 0)
-  network_children <- coalesce(as.numeric(as.character(main$nsum_child_total)), 0)
-  answered <-
-    main |>
-    select(any_of(c("hh_child_num", "nsum_child_total", "respondent_age", "respondent_sex", "relation_child"))) |>
-    map(\(x) !is.na(x)) |>
-    reduce(`|`)
-
-  case_when(
-    consent == "yes" & own_children == 0 & network_children == 0 ~ "Ineligible",
-    consent == "yes" ~ "Enrolled",
-    consent == "no" ~ "Refused",
-    is.na(consent) & (answered | progressed) ~ "Enrolled",
-    is.na(consent) ~ "Ineligible"
-  )
-}
-
-## Caregiver relation ----
-classify_relation <- function(relation) {
-  relation <- str_trim(as.character(relation))
-  case_when(
-    relation == "Primary female caregiver" ~ "Female caregiver",
-    relation == "Primary male caregiver (e.g. widower, single father, or other male relative)" ~ "Male caregiver",
-    relation == "Other caregiver (e.g. grandmother, aunt, sibling, or non-parental guardian)" ~ "Other caregiver",
-    relation == "Head of household" ~ "Head of household"
-  ) |>
-    factor(levels = c("Female caregiver", "Head of household", "Male caregiver", "Other caregiver"), ordered = TRUE)
-}
-
-## Dose counts ----
-# Number of doses as asked on the form, and the labels used in the analysis.
-dose_answers <- list(opv = c("1", "2", "3", "4 (or more)"), penta = c("1", "2", "3"), measles = c("1", "2 (or more)"))
+# dose-count labels used in the analysis
 dose_labels <- list(
   opv = c("0", "1", "2", "3", "4+", "Doses Unk", "Vacc Unk"),
   penta = c("0", "1", "2", "3", "Doses Unk", "Vacc Unk"),
   measles = c("0", "1", "2+", "Doses Unk", "Vacc Unk")
 )
 
-classify_dose_count <- function(ever, n, family) {
-  ever <- as.character(ever)
-  n <- as.character(n)
-  answered <- match(n, dose_answers[[family]])
-  case_when(
-    ever == "No" | is.na(ever) ~ "0",
-    !is.na(answered) ~ dose_labels[[family]][answered + 1],
-    n == "Do not know" ~ "Doses Unk",
-    ever == "Do not know" ~ "Vacc Unk"
-  ) |>
-    factor(levels = dose_labels[[family]], ordered = TRUE)
-}
-
-# Dose-count labels and the threshold indicators built on them, for children
-# reported directly (child) or through the network module (network).
-classify_doses <- function(data, type = "child") {
-  if (type == "network") {
-    data$opv_ever <- data$nsum_opv_ever
-    data$penta_ever <- data$nsum_penta_ever
-    data$measles_ever <- data$nsum_measles_ever
-    data$opv_n_raw <- data$nsum_opv_n
-    data$penta_n_raw <- data$nsum_penta_n
-    data$measles_n_raw <- data$nsum_measles_n
-  } else {
-    data$opv_n_raw <- data$opv_n
-    data$penta_n_raw <- data$penta_n
-    data$measles_n_raw <- data$measles_n
-  }
-  data$opv_n <- classify_dose_count(data$opv_ever, data$opv_n_raw, "opv")
-  data$penta_n <- classify_dose_count(data$penta_ever, data$penta_n_raw, "penta")
-  data$measles_n <- classify_dose_count(data$measles_ever, data$measles_n_raw, "measles")
-
-  data |>
-    mutate(
-      opv_1p = as.numeric(opv_n %in% c("1", "2", "3", "4+")),
-      opv_2p = as.numeric(opv_n %in% c("2", "3", "4+")),
-      opv_3p = as.numeric(opv_n %in% c("3", "4+")),
-      opv_4p = as.numeric(opv_n %in% "4+"),
-      opv_n_dnk = as.numeric(opv_n %in% "Doses Unk"),
-      opv_dnk = as.numeric(opv_n %in% "Vacc Unk"),
-      penta_1p = as.numeric(penta_n %in% c("1", "2", "3")),
-      penta_2p = as.numeric(penta_n %in% c("2", "3")),
-      penta_3p = as.numeric(penta_n %in% "3"),
-      penta_n_dnk = as.numeric(penta_n %in% "Doses Unk"),
-      penta_dnk = as.numeric(penta_n %in% "Vacc Unk"),
-      measles_1p = as.numeric(measles_n %in% c("1", "2+")),
-      measles_2p = as.numeric(measles_n %in% "2+"),
-      measles_n_dnk = as.numeric(measles_n %in% "Doses Unk"),
-      measles_dnk = as.numeric(measles_n %in% "Vacc Unk")
-    )
-}
-
-# Antigens ----
-
-## Antigen indicators ----
-# First doses come from the "ever received" answer; later doses also need the
-# number of doses (any OPV dose counts, the birth dose included).
-first_dose <- function(ever) {
-  ever <- as.character(ever)
-  case_when(ever == "Yes" ~ 1, ever == "No" ~ 0, .default = NA_real_)
-}
-
-later_dose <- function(ever, n, target, below) {
-  ever <- as.character(ever)
-  n <- as.character(n)
-  case_when(
-    ever == "No" ~ 0,
-    ever == "Yes" & n %in% target ~ 1,
-    ever == "Yes" & n %in% below ~ 0,
-    .default = NA_real_
-  )
-}
-
-derive_antigens <- function(data) {
-  data |>
-    mutate(
-      opv_1p_clean = first_dose(opv_ever),
-      opv_3p_clean = later_dose(opv_ever, opv_n, target = c("3", "4+"), below = c("1", "2")),
-      penta_1p_clean = first_dose(penta_ever),
-      penta_3p_clean = later_dose(penta_ever, penta_n, target = "3", below = c("1", "2")),
-      measles_1p_clean = first_dose(measles_ever),
-      measles_2p_clean = later_dose(measles_ever, measles_n, target = "2+", below = "1")
-    )
-}
-
-## Never-vaccinated children ----
-# On the household form, a caregiver without a card who said the child had
-# never been vaccinated skipped the dose questions; the child counts as
-# unvaccinated for every antigen.
-complete_never_vaccinated <- function(data) {
-  never <- as.character(data$reason_no_card) %in% "Child has never been vaccinated"
-  for (field in antigen_fields) {
-    data[[field]][never] <- 0
-  }
-  data
-}
-
-## Source of each answer ----
-# The source question (card or recall) was asked only when a dose was reported,
-# and on the household form only when the caregiver had a card. A reported
-# non-receipt takes the card as its source for card holders and recall
-# otherwise; on the household form, any answer from a caregiver without a card
-# is recall.
-code_answer_source <- function(data, holder_field, household = FALSE) {
-  holder <- as.character(data[[holder_field]])
-  no_card <- !is.na(holder) & holder == "No"
-  reason_never <- household & as.character(data$reason_no_card) %in% "Child has never been vaccinated"
-
-  for (family in c("penta", "opv", "measles")) {
-    ever <- as.character(data[[paste0(family, "_ever")]])
-    field <- paste0(family, "_source")
-    source <- as.character(data[[field]])
-    not_received <- !is.na(ever) & ever == "No"
-    source[not_received & !is.na(holder) & holder == "Yes"] <- "Vaccination card"
-    source[not_received & no_card] <- "Respondent recall"
-    if (household) {
-      source[!is.na(ever) & ever == "Yes" & no_card & is.na(source)] <- "Respondent recall"
-      source[is.na(ever) & no_card & reason_never & is.na(source)] <- "Respondent recall"
-    }
-    data[[field]] <- factor(source, levels = union(levels(data[[field]]), c("Vaccination card", "Respondent recall")))
-  }
-  data
-}
-
 # Venue-based sampling ----
-
-## Interview venue ----
-classify_venue <- function(venue, country) {
-  venue <- str_trim(as.character(venue))
-  if (country == "eth") {
-    case_when(
-      venue == "Worabe referral hospital" ~ "Worabe hospital",
-      venue == "Worabe bus station" ~ "Worabe bus",
-      venue %in% c("Inseno bus station", "In Inseno") ~ "Inseno bus",
-      venue == "Inseno market" ~ "Inseno market",
-      .default = "Other"
-    )
-  } else {
-    case_when(
-      venue == "Galkayo North MCH" ~ "G North MCH",
-      venue == "Adado NIRA Center" ~ "Adado NIRA",
-      venue == "Gaalkayo North market" ~ "G North market",
-      .default = "Other"
-    )
-  }
-}
-
-## Earlier ESTIMATE interviews ----
-# Where a Phase 1 VBS respondent had been interviewed before: at a venue, by
-# phone (RDS) or at home (HH or CBE).
-classify_previous_survey <- function(main, country) {
-  venues <- if (country == "eth") {
-    c("where_previous_survey_healthfac", "where_previous_survey_bus", "where_previous_survey_inseno", "where_previous_survey_market")
-  } else {
-    c("where_previous_survey_healthfac", "where_previous_survey_adado_nid", "where_previous_survey_market")
-  }
-  as_number <- \(x) as.numeric(as.character(x))
-  main$previous_survey_vbs <- main[venues] |> map(as_number) |> as_tibble() |> rowSums(na.rm = TRUE) > 0
-  main$previous_survey_rds <- as_number(main$where_previous_survey_phone) %in% 1
-  main$previous_survey_hh <- as_number(main$where_previous_survey_home) %in% 1
-  main
-}
-
-## Participation status ----
-classify_participant_status <- function(hh_child_num) {
-  n <- as.numeric(as.character(hh_child_num))
-  case_when(
-    n == 0 ~ "Enrolled without Eligible Child",
-    n >= 1 ~ "Enrolled with Eligible Child",
-    is.na(n) ~ "Not Enrolled"
-  )
-}
 
 ## Mobility weights ----
 # Inverse of the number of visits to the venue town in the past 4 weeks (bucket
@@ -465,43 +255,6 @@ rds_proportion <- function(design, cohort, field, population, seed) {
   )
 }
 
-## Estimates for any outcome column ----
-# Each sample's own estimator (as in 02_estimates.R) applied to derived 0/1/NA
-# columns of its cohort, such as an outcome within a subgroup or a later dose
-# among children with the first. A child whose value is missing is left out
-# inside the design, so the estimate is a domain estimate. RDS draws a seed for
-# each column. An estimate the estimator cannot compute (a handful of children)
-# is returned as missing.
-estimate_fields <- function(cohort, sample, fields, tracking = NULL) {
-  method <- str_extract(sample, "[a-z]+$")
-  safe <- \(f) tryCatch(f(), error = \(e) tibble(estimate = NA_real_, standard_error = NA_real_, ci_lower = NA_real_, ci_upper = NA_real_))
-  if (method == "rds") {
-    nodes <- rds_network(cohort, fields, tracking = tracking)
-    design <- as.rds.data.frame(
-      nodes,
-      id = "id_participant_calc", recruiter.id = "id_referring",
-      network.size = "degree", population.size = population_size[[sample]]
-    )
-    return(map(fields, \(field) {
-      seed <- derived_seed(sample_seed(sample), paste0("rds_outcome/", field))
-      safe(\() rds_proportion(design, cohort, field, population_size[[sample]], seed)) |>
-        mutate(n_observed = sum(!is.na(cohort[[field]])))
-    }) |>
-      list_rbind() |>
-      mutate(field = fields, .before = 1))
-  }
-  if (method == "vbs") {
-    cohort$weight <- vbs_weight(cohort, sample)
-    design <- svydesign(id = ~record_ix, weights = ~weight, data = cohort)
-  } else {
-    if (method == "cbe") cohort <- mutate(cohort, cluster_id = cluster, record_ix = record_id)
-    design <- svydesign(id = ~ cluster_id + record_ix, weights = ~weight, nest = TRUE, data = mutate(cohort, weight = 1))
-  }
-  map(fields, \(field) safe(\() survey_proportion(design, field)) |> mutate(n_observed = sum(!is.na(cohort[[field]])))) |>
-    list_rbind() |>
-    mutate(field = fields, .before = 1)
-}
-
 ## RDS child weights ----
 # The successive-sampling weight of each child's respondent for one outcome,
 # drawn with the outcome's own seed as in the primary estimate.
@@ -573,10 +326,10 @@ count_wilson <- function(x, n, z = qnorm(0.975)) {
 # on fewer than five children with or without the outcome enters a comparison
 # with the count-based Wilson interval on its unweighted counts (widened to
 # contain a weighted estimate); every other estimate keeps its own interval.
-boundary_arm <- function(estimate, standard_error, ci_lower, ci_upper, n_domain, n_events) {
+boundary_arm <- function(estimate, standard_error, ci_lower, ci_upper, n_domain, n_events, z = qnorm(0.975)) {
   flag <- standard_error < 1e-9 | estimate < 1e-9 | estimate > 1 - 1e-9 | n_events < 5 | (n_domain - n_events) < 5
   for (i in which(flag)) {
-    interval <- count_wilson(n_events[[i]], n_domain[[i]])
+    interval <- count_wilson(n_events[[i]], n_domain[[i]], z)
     ci_lower[[i]] <- max(0, min(interval[[1]], estimate[[i]]))
     ci_upper[[i]] <- min(1, max(interval[[2]], estimate[[i]]))
   }
@@ -611,13 +364,86 @@ phase1_performance <- function(estimates, counts) {
   ref <- boundary_arm(performance$ref_estimate, performance$ref_se, performance$ref_lower, performance$ref_upper, performance$ref_n_domain, performance$ref_n_events)
   interval <- newcombe_interval(performance$estimate, arm$ci_lower, arm$ci_upper, performance$ref_estimate, ref$ci_lower, ref$ci_upper)
 
+  performance$ci_lower_used <- arm$ci_lower
+  performance$ci_upper_used <- arm$ci_upper
+  performance$ref_lower_used <- ref$ci_lower
+  performance$ref_upper_used <- ref$ci_upper
   performance$difference_pp <- 100 * (performance$estimate - performance$ref_estimate)
+  performance$difference_ci_lower_pp <- 100 * interval$lower
+  performance$difference_ci_upper_pp <- 100 * interval$upper
   performance$ci_width_pp <- 100 * (performance$ci_upper - performance$ci_lower)
   performance$boundary <- arm$flag | ref$flag
   performance$not_different <- interval$lower <= 0 & interval$upper >= 0
   performance |>
     mutate(method = factor(method, levels = c("CBE", "RDS", "VBS")), antigen = factor(antigen, levels = primary_outcomes)) |>
     arrange(country, method, antigen)
+}
+
+## Bootstrap draws ----
+# Units resampled with replacement and each outcome recomputed as a ratio of
+# unit totals (numerator and denominator matrices, one row per unit).
+boot_draw <- function(num, den, seed, reps = 10000) {
+  withr::with_seed(seed, {
+    out <- matrix(NA_real_, reps, ncol(num), dimnames = list(NULL, colnames(num)))
+    for (b in seq_len(reps)) {
+      counts <- tabulate(sample.int(nrow(num), nrow(num), replace = TRUE), nbins = nrow(num))
+      out[b, ] <- ifelse(drop(counts %*% den) > 0, drop(counts %*% num) / drop(counts %*% den), NA_real_)
+    }
+    out
+  })
+}
+
+## Variance bases ----
+# The standard error of every Phase 1 sample and primary outcome under each
+# variance basis; a basis changes one method's arm, and ratios below 1 are not applied.
+outcome_keys <- c(penta_3 = "Penta3", opv_3 = "OPV3", measles_1 = "MCV1", zero_dose = "Zero-dose")
+variance_bases <- c(primary_se = NA, gile_ss = "rds", seed_chain = "rds", baraff_tree = "rds", venue_day = "vbs")
+
+variance_targets <- function(estimates, variance) {
+  phase1 <- estimates |> filter(phase == 1, antigen %in% primary_outcomes)
+  primary <- map(set_names(unique(phase1$sample)), \(s) {
+    rows <- filter(phase1, sample == s)
+    set_names(rows$standard_error, as.character(rows$antigen))[primary_outcomes]
+  })
+  ratio <- \(basis, country) {
+    rows <- if (basis == "baraff_tree") variance$baraff_tree else filter(variance$rds_se_bootstrap, bootstrap_method == basis)
+    rows <- filter(rows, country == .env$country)
+    pmax(1, set_names(rows$se_ratio, outcome_keys[rows$outcome])[primary_outcomes])
+  }
+  targets <- list(primary_se = primary)
+  for (basis in c("gile_ss", "seed_chain", "baraff_tree")) {
+    targets[[basis]] <- primary
+    for (country in c("eth", "som")) {
+      sample <- paste0(country, "_phase1_rds")
+      targets[[basis]][[sample]] <- primary[[sample]] * ratio(basis, country)
+    }
+  }
+  targets$venue_day <- primary
+  for (country in c("eth", "som")) {
+    rows <- filter(variance$vbs_venue_day, country == .env$country)
+    if (!rows$carry_into_bases[[1]]) next
+    targets$venue_day[[paste0(country, "_phase1_vbs")]] <- set_names(pmax(rows$standard_error_venue_day, rows$standard_error_caregiver), outcome_keys[rows$outcome])[primary_outcomes]
+  }
+  targets
+}
+
+# whether a basis changes the arm of a method in a country (venue-day only where it is carried)
+basis_applies <- function(basis, country, method, variance) {
+  if (basis == "primary_se") return(TRUE)
+  if (variance_bases[[basis]] != method) return(FALSE)
+  if (basis == "venue_day") return(filter(variance$vbs_venue_day, country == .env$country)$carry_into_bases[[1]])
+  TRUE
+}
+
+## Bootstrap replicates rescaled ----
+# Each outcome's replicates recentred on the full-sample estimate and rescaled to
+# a target standard error, kept within 0 and 1.
+rescale_replicates <- function(draws, estimate, se) {
+  sapply(seq_len(ncol(draws)), \(j) {
+    x <- draws[, j]
+    pmin(pmax(estimate[[j]] + (x - mean(x, na.rm = TRUE)) * se[[j]] / sd(x, na.rm = TRUE), 0), 1)
+  }) |>
+    `colnames<-`(colnames(draws))
 }
 
 ## Phase 1 summary ----
@@ -647,37 +473,6 @@ phase1_summary <- function(performance) {
   ) |>
     mutate(country = factor(country, levels = c("eth", "som", "pooled"))) |>
     arrange(country, method, scope)
-}
-
-## Phase 2 pairwise comparisons ----
-# Every pair of methods within a country, on the four outcomes: the difference
-# (first method minus second) with Newcombe's interval, count-based for a
-# boundary arm.
-pairwise_tests <- function(estimates, counts) {
-  phase2 <-
-    estimates |>
-    filter(phase == 2, antigen %in% primary_outcomes) |>
-    mutate(antigen = as.character(antigen), method = as.character(method)) |>
-    left_join(counts, by = c("sample", "antigen"))
-  pairs <- list(c("CBE", "RDS"), c("CBE", "VBS"), c("RDS", "VBS"))
-  map(pairs, \(pair) {
-    a <- phase2 |> filter(method == pair[[1]])
-    b <- phase2 |> filter(method == pair[[2]])
-    joined <- inner_join(a, b, by = c("country", "antigen"), suffix = c("_a", "_b"))
-    arm_a <- boundary_arm(joined$estimate_a, joined$standard_error_a, joined$ci_lower_a, joined$ci_upper_a, joined$n_domain_a, joined$n_events_a)
-    arm_b <- boundary_arm(joined$estimate_b, joined$standard_error_b, joined$ci_lower_b, joined$ci_upper_b, joined$n_domain_b, joined$n_events_b)
-    interval <- newcombe_interval(joined$estimate_a, arm_a$ci_lower, arm_a$ci_upper, joined$estimate_b, arm_b$ci_lower, arm_b$ci_upper)
-    tibble(
-      country = joined$country, antigen = joined$antigen, method_a = pair[[1]], method_b = pair[[2]],
-      diff_pp = 100 * (joined$estimate_a - joined$estimate_b),
-      diff_lower_pp = 100 * interval$lower, diff_upper_pp = 100 * interval$upper,
-      distinguishable = !(interval$lower <= 0 & interval$upper >= 0),
-      boundary_a = arm_a$flag, boundary_b = arm_b$flag, boundary = arm_a$flag | arm_b$flag
-    )
-  }) |>
-    list_rbind() |>
-    mutate(antigen = factor(antigen, levels = primary_outcomes)) |>
-    arrange(country, antigen, method_a, method_b)
 }
 
 ## Inter-method range ----
@@ -797,8 +592,6 @@ format_number <- function(x, digits = 1) {
 
 format_count <- function(x) if_else(is.na(x), "–", formatC(round_half_up(x, 0), format = "d", big.mark = ","))
 
-format_dollars <- function(x) if_else(is.na(x), "–", paste0("$", format_count(x)))
-
 format_signed <- function(x, digits = 1) {
   r <- round_half_up(x, digits)
   text <- sprintf(paste0("%.", digits, "f"), abs(r))
@@ -813,11 +606,6 @@ format_ci <- function(estimate, lower, upper) {
 # a difference in pp with its interval
 format_difference <- function(estimate, lower, upper) {
   sprintf("%s (%s to %s)", format_signed(estimate), format_signed(lower), format_signed(upper))
-}
-
-# a percentage with its 95% CI, the bounds joined by a hyphen
-format_ci_hyphen <- function(estimate, lower, upper) {
-  sprintf("%s (%s-%s)", format_number(100 * estimate), format_number(100 * lower), format_number(100 * upper))
 }
 
 # a difference in pp with its interval, the bounds joined by an en dash when

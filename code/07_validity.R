@@ -1,6 +1,7 @@
-# 05_validity.R
+# 07_validity.R
 # Phase 1 validity of CBE, RDS and VBS against the household survey
-# Reproduces: Table 9, Figures 10 and 12, Annex Table G11
+# Reproduces: Table 9, Figures 10 and 12, Annex Table G11; writes the RMSE null
+# distribution to output/results/
 
 # Setup ----
 
@@ -10,15 +11,14 @@ source("code/functions.R")
 
 # Data ----
 
-estimates <- read_rds("data/clean/estimates.rds")
-frames <- read_rds("data/clean/frames.rds")
+estimates <- read_rds("output/clean/estimates.rds")
+frames <- read_rds("output/clean/frames.rds")
+variance <- read_rds("output/clean/variance.rds")
 
 # Analysis ----
 
 ## Comparison with the household survey ----
-# Each method's difference from the household survey on the three primary
-# antigens and zero-dose, with Newcombe's interval for the difference.
-# count children with an observed outcome and with the outcome
+# Each method's difference from HH on the primary antigens and zero-dose, with Newcombe's interval.
 counts <- event_counts(frames)
 
 # compare each method with the household survey
@@ -30,13 +30,8 @@ performance <- phase1_performance(estimates, counts)
 summary <- phase1_summary(performance)
 
 ## Paired bootstrap of RMSE differences ----
-# The difference in RMSE against the household survey between two methods,
-# with a 95% percentile interval from 10,000 bootstrap replicates of each
-# Phase 1 sample: clusters for HH and CBE, caregivers for VBS and recruitment
-# chains for RDS, each with its own seed. Each sample's replicates are
-# rescaled to the standard error of its primary estimate, and both methods of
-# a pair are compared with the same household-survey replicates.
-# children, outcomes, weights and resampling units of each Phase 1 sample
+# RMSE difference between two methods, 95% percentile interval over 10,000 replicates per sample (HH and CBE clusters,
+# VBS caregivers, RDS chains), rescaled to each primary SE; both methods share the HH replicates.
 boot_outcomes <- c(opv_3 = "OPV3", penta_3 = "Penta3", measles_1 = "MCV1", zero_dose = "Zero-dose")
 boot_samples <- str_subset(study_samples, "phase1")
 boot_units <- map(set_names(boot_samples), \(sample) {
@@ -64,28 +59,15 @@ boot_units <- map(set_names(boot_samples), \(sample) {
   list(num = sums(y * w), den = sums(w), estimate = colSums(sums(y * w)) / colSums(sums(w)))
 })
 
-# draw the replicates: resample units with replacement and recompute each outcome
-boot_draw <- function(num, den, seed, reps = 10000) {
-  withr::with_seed(seed, {
-    out <- matrix(NA_real_, reps, ncol(num), dimnames = list(NULL, colnames(num)))
-    for (b in seq_len(reps)) {
-      counts <- tabulate(sample.int(nrow(num), nrow(num), replace = TRUE), nbins = nrow(num))
-      out[b, ] <- ifelse(drop(counts %*% den) > 0, drop(counts %*% num) / drop(counts %*% den), NA_real_)
-    }
-    out
-  })
-}
-
-# rescale each outcome's replicates to the primary standard error, kept within 0 and 1
-boot_replicates <- imap(boot_units, \(sums, sample) {
+# draw the replicates, then rescale each outcome to the primary standard error
+boot_draws <- imap(boot_units, \(sums, sample) {
   draws <- boot_draw(sums$num, sums$den, derived_seed(study_seed, paste0("rmse_difference_bootstrap/", str_replace(sample, "phase1", "phase_1"))))
+  `colnames<-`(draws, boot_outcomes)
+})
+boot_estimates <- map(boot_units, \(sums) set_names(sums$estimate, boot_outcomes))
+boot_replicates <- imap(boot_draws, \(draws, sample) {
   primary <- filter(estimates, .data$sample == .env$sample)
-  se <- primary$standard_error[match(boot_outcomes, primary$antigen)]
-  sapply(seq_along(boot_outcomes), \(j) {
-    x <- draws[, j]
-    pmin(pmax(sums$estimate[[j]] + (x - mean(x, na.rm = TRUE)) * se[[j]] / sd(x, na.rm = TRUE), 0), 1)
-  }) |>
-    `colnames<-`(boot_outcomes)
+  rescale_replicates(draws, boot_estimates[[sample]], primary$standard_error[match(boot_outcomes, primary$antigen)])
 })
 
 # RMSE difference and its interval for each pair, country set and outcome group
@@ -114,13 +96,54 @@ rmse_bootstrap <-
   }) |>
   list_rbind()
 
+## Null distribution of the RMSE ----
+# Replicates recentred on the null of no difference from the household survey,
+# with every arm rescaled to its SE under each variance basis (Annex G table after G11).
+targets <- variance_targets(estimates, variance)
+basis_replicates <- map(targets, \(target) imap(boot_draws, \(draws, sample) rescale_replicates(draws, boot_estimates[[sample]], target[[sample]][boot_outcomes])))
+# the seed labels keep the basis names under which the values were first drawn
+seed_basis <- c(primary_se = "primary_se", gile_ss = "rds_gile_ss", seed_chain = "rds_seed_chain", baraff_tree = "rds_tree", venue_day = "vbs_venue_day")
+mvn_draws <- 100000
+
+rmse_null <-
+  expand_grid(basis = names(variance_bases), method = c("cbe", "rds", "vbs"), country = c("eth", "som", "pooled")) |>
+  pmap(\(basis, method, country) {
+    countries <- if (country == "pooled") c("eth", "som") else country
+    if (!all(map_lgl(countries, \(k) basis_applies(basis, k, method, variance)))) return(NULL)
+    cells <- expand_grid(k = countries, antigen = c("Penta3", "OPV3", "MCV1"))
+    e <- map2(cells$k, cells$antigen, \(k, a) {
+      arm <- str_c(k, "_phase1_", method)
+      hh <- str_c(k, "_phase1_hh")
+      100 * ((basis_replicates[[basis]][[arm]][, a] - boot_estimates[[arm]][[a]]) - (basis_replicates[[basis]][[hh]][, a] - boot_estimates[[hh]][[a]]))
+    }) |>
+      reduce(cbind)
+    ok <- rowSums(!is.finite(e)) == 0
+    rmse0 <- sqrt(rowMeans(e[ok, , drop = FALSE]^2))
+    point <- map2_dbl(cells$k, cells$antigen, \(k, a) performance$difference_pp[performance$country == k & performance$method == str_to_upper(method) & performance$antigen == a])
+    rmse_obs <- sqrt(mean(point^2))
+    sd_cell <- 100 * map2_dbl(cells$k, cells$antigen, \(k, a) sqrt(targets[[basis]][[str_c(k, "_phase1_", method)]][[a]]^2 + targets[[basis]][[str_c(k, "_phase1_hh")]][[a]]^2))
+    noise_floor <- sqrt(mean(sd_cell^2))
+    # check: a multivariate normal with the cell SDs and the replicate correlation
+    sigma <- diag(sd_cell, nrow(cells)) %*% cor(e[ok, , drop = FALSE]) %*% diag(sd_cell, nrow(cells))
+    seed <- derived_seed(study_seed, paste("phase1_referee_bootstrap/mvn", seed_basis[[basis]], method, country, sep = "/"))
+    z <- withr::with_seed(seed, matrix(rnorm(mvn_draws * nrow(cells)), ncol = nrow(cells)))
+    rmse0_mvn <- sqrt(rowMeans((z %*% chol(sigma + diag(1e-12, nrow(cells))))^2))
+    q95 <- quantile(rmse0, 0.95, names = FALSE)
+    tibble(
+      country, method, variance_basis = basis, n_cells = nrow(cells), rmse_pp = rmse_obs, noise_floor_rmse_pp = noise_floor,
+      null_mean_rmse_pp = mean(rmse0), null_q95_rmse_pp = q95, p_value = (1 + sum(rmse0 >= rmse_obs)) / (length(rmse0) + 1),
+      exceeds_null_q95 = rmse_obs > q95, q95_over_noise_floor = q95 / noise_floor,
+      mvn_null_q95_rmse_pp = quantile(rmse0_mvn, 0.95, names = FALSE), mvn_p_value = (1 + sum(rmse0_mvn >= rmse_obs)) / (mvn_draws + 1),
+      bootstrap_reps = nrow(e), n_reps_ok = sum(ok), mvn_draws
+    )
+  }) |>
+  list_rbind()
+
 # Tables ----
 
 ## Table 9 ----
-# Per country and pooled: the summary over the three primary antigens, with the
-# zero-dose difference and verdict alongside. A dagger marks a verdict resting
-# on a count-based interval.
-# primary-antigen summary and the zero-dose columns
+# Per country and pooled: the primary-antigen summary with the zero-dose difference and verdict;
+# a dagger marks a verdict on a count-based interval.
 primary <- summary |> filter(scope == "primary_antigens")
 zero_dose_pooled <- summary |> filter(scope == "zero_dose", country == "pooled") |> select(method, zero_cells = n_cells, zero_not_different = n_not_different, zero_boundary = n_not_different_boundary)
 zero_dose_country <- performance |> filter(antigen == "Zero-dose") |> select(country, method, difference_pp, not_different, boundary)
@@ -155,10 +178,8 @@ table_09 <-
 save_table(table_09, "output/tables/table_09.csv")
 
 ## Annex Table G11 ----
-# Difference in RMSE against the household survey between two methods (pp,
-# first minus second, 95% interval), by country and pooled; a dagger marks a
-# comparison involving an estimate on a count-based interval.
-# one row per outcome group and pair, the country sets as columns
+# RMSE difference between two methods (pp, first minus second, 95% interval), by country and pooled;
+# a dagger marks a comparison involving a count-based interval.
 table_G11 <-
   rmse_bootstrap |>
   mutate(
@@ -175,10 +196,8 @@ save_table(table_G11, "output/tables/table_G11.csv")
 # Figures ----
 
 ## Figure 10 ----
-# Scorecard of accuracy, precision and calibration for every method and
-# outcome; calibration is read only where the difference from the household
-# survey is beyond the accuracy tolerance.
-# signed tile label with an explicit plus sign
+# Scorecard of accuracy, precision and the difference test; the difference test is read only beyond the
+# accuracy tolerance.
 tile_signed <- function(x) {
   r <- round(x, 1)
   case_when(r == 0 ~ "0.0", r < 0 ~ paste0("−", sprintf("%.1f", abs(r))), .default = paste0("+", sprintf("%.1f", r)))
@@ -198,6 +217,7 @@ tiles <-
       verdict = case_when(antigen == "Zero-dose" ~ "no_threshold", ci_width_pp <= 10 + 1e-9 ~ "meets", .default = "fails")
     ),
     performance |> mutate(
+      # the strip label is the one printed in the report's Figure 10
       measure = "Calibration",
       label = case_when(boundary ~ "count-\nbased", not_different ~ "ns", .default = "diff"),
       verdict = case_when(!beyond ~ "not_read", boundary ~ "not_readable", not_different ~ "beyond_ns", .default = "fails")
@@ -211,7 +231,7 @@ tiles <-
     verdict = factor(verdict, levels = verdict_levels)
   )
 
-# key rows: the general fills, the calibration fills and the tile text
+# key rows: the general fills, the difference-test fills and the tile text
 count_based_beyond <- any(tiles$verdict == "not_readable")
 key_rows <- list(
   list(key_item("Standard met", "meets"), key_item("Standard not met", "fails"), key_item("Zero-dose precision: no standard", "no_threshold")),
@@ -231,9 +251,7 @@ figure_10 <- scorecard_plot(tiles, verdicts, key)
 save_figure(figure_10, "output/figures/figure_10.png", height_cm = 6.75 + key$height_cm)
 
 ## Figure 12 ----
-# Each method's difference from the household survey in Ethiopia against that
-# in Somalia, for the three primary antigens, within a +/-10 pp square.
-# pair the Ethiopia and Somalia differences of each method and antigen
+# Each method's difference from HH in Ethiopia against that in Somalia, primary antigens, within ±10 pp.
 scatter <-
   performance |>
   filter(antigen != "Zero-dose") |>
@@ -310,3 +328,9 @@ figure_12 <-
   theme_report()
 
 save_figure(figure_12, "output/figures/figure_12.png", height_cm = 12.5)
+
+# Save ----
+
+dir.create("output/results", showWarnings = FALSE, recursive = TRUE)
+write_csv(rmse_null, "output/results/phase1_rmse_null_distribution.csv")
+write_rds(list(draws = boot_draws, estimates = boot_estimates, performance = performance), "output/clean/validity_bootstrap.rds")

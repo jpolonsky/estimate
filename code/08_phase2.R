@@ -1,4 +1,4 @@
-# 06_phase2.R
+# 08_phase2.R
 # Phase 2: agreement between CBE, RDS and VBS
 # Reproduces: Tables 10 and 12, Figures 13-15, Annex Tables J1 and J2
 
@@ -10,11 +10,41 @@ source("code/functions.R")
 
 # Data ----
 
-estimates <- read_rds("data/clean/estimates.rds")
-frames <- read_rds("data/clean/frames.rds")
-tracking <- read_rds("data/clean/rds_tracking.rds")
+estimates <- read_rds("output/clean/estimates.rds")
+frames <- read_rds("output/clean/frames.rds")
+tracking <- read_rds("output/clean/rds_tracking.rds")
 
 # Analysis ----
+
+## Phase 2 pairwise comparisons ----
+# Every pair of methods within a country on the four outcomes: the difference (first minus second)
+# with Newcombe's interval, count-based for a boundary arm.
+pairwise_tests <- function(estimates, counts) {
+  phase2 <-
+    estimates |>
+    filter(phase == 2, antigen %in% primary_outcomes) |>
+    mutate(antigen = as.character(antigen), method = as.character(method)) |>
+    left_join(counts, by = c("sample", "antigen"))
+  pairs <- list(c("CBE", "RDS"), c("CBE", "VBS"), c("RDS", "VBS"))
+  map(pairs, \(pair) {
+    a <- phase2 |> filter(method == pair[[1]])
+    b <- phase2 |> filter(method == pair[[2]])
+    joined <- inner_join(a, b, by = c("country", "antigen"), suffix = c("_a", "_b"))
+    arm_a <- boundary_arm(joined$estimate_a, joined$standard_error_a, joined$ci_lower_a, joined$ci_upper_a, joined$n_domain_a, joined$n_events_a)
+    arm_b <- boundary_arm(joined$estimate_b, joined$standard_error_b, joined$ci_lower_b, joined$ci_upper_b, joined$n_domain_b, joined$n_events_b)
+    interval <- newcombe_interval(joined$estimate_a, arm_a$ci_lower, arm_a$ci_upper, joined$estimate_b, arm_b$ci_lower, arm_b$ci_upper)
+    tibble(
+      country = joined$country, antigen = joined$antigen, method_a = pair[[1]], method_b = pair[[2]],
+      diff_pp = 100 * (joined$estimate_a - joined$estimate_b),
+      diff_lower_pp = 100 * interval$lower, diff_upper_pp = 100 * interval$upper,
+      distinguishable = !(interval$lower <= 0 & interval$upper >= 0),
+      boundary_a = arm_a$flag, boundary_b = arm_b$flag, boundary = arm_a$flag | arm_b$flag
+    )
+  }) |>
+    list_rbind() |>
+    mutate(antigen = factor(antigen, levels = primary_outcomes)) |>
+    arrange(country, antigen, method_a, method_b)
+}
 
 ## Inter-method range ----
 # Highest minus lowest of the three method estimates per country and outcome.
@@ -22,19 +52,15 @@ tracking <- read_rds("data/clean/rds_tracking.rds")
 ranges <- intermethod_range(estimates)
 
 ## Pairwise comparisons ----
-# Each pair of methods within a country, with Newcombe's interval for the
-# difference (count-based for an arm with fewer than five children with or
-# without the outcome).
-# count children with an observed outcome and with the outcome
+# Each pair of methods within a country, with Newcombe's interval (count-based for an arm with fewer
+# than five children with or without the outcome).
 counts <- event_counts(frames)
 
 # compare every pair of methods
 pairwise <- pairwise_tests(estimates, counts)
 
 ## Precision ----
-# Width of each 95% CI, and the primary antigens whose interval is at most
-# 10 pp wide.
-# calculate interval widths
+# Width of each 95% CI, and the primary antigens whose interval is at most 10 pp wide.
 phase2 <-
   estimates |>
   filter(phase == 2, antigen %in% primary_outcomes) |>
@@ -48,10 +74,8 @@ actionable <-
   summarise(n_narrow = sum(ci_width_pp <= 10 + 1e-9), .groups = "drop")
 
 ## Predicted against observed differences ----
-# In Somalia, the Phase 2 difference between CBE or VBS and RDS set against the
-# difference predicted from Phase 1 (each method's difference from the
-# household survey minus that of RDS).
-# predict the gap from the Phase 1 differences
+# Somalia: the Phase 2 gap between CBE or VBS and RDS against the gap predicted from Phase 1
+# (each method's difference from HH minus that of RDS).
 predicted <-
   phase1_performance(estimates, counts) |>
   filter(country == "som") |>
@@ -84,10 +108,8 @@ transfer <-
   arrange(method, antigen)
 
 ## Somalia RDS record sets ----
-# The Somalia RDS estimates from four sets of records (the forms of the four
-# enumerators retained after the data-quality review or of all six, with every
-# record or only those collected to 29 May 2026), each set in turn taking the
-# place of the primary RDS estimates in the range and the pairwise comparisons.
+# Somalia RDS from four record sets (four retained enumerators or all six; all records or to 29 May 2026),
+# each in turn replacing the primary RDS estimates in the range and the pairwise comparisons.
 record_sets <- tribble(
   ~record_set, ~frame, ~to_29_may,
   "Four enumerators, all records (primary)", "som_phase2_rds", FALSE,
@@ -134,11 +156,8 @@ record_set_results <- pmap(record_sets, \(record_set, frame, to_29_may) {
 # Tables ----
 
 ## Table 10 ----
-# Percentage (95% CI) by country and outcome, one column per method, with the
-# inter-method range and, per method, the primary antigens with a CI at most
-# 10 pp wide. A dagger marks an estimate that entered a comparison with its
-# count-based interval.
-# estimate with CI, marked where the arm used a count-based interval
+# Percentage (95% CI) by country and outcome, with the inter-method range and the antigens with a CI at
+# most 10 pp; a dagger marks an estimate compared on its count-based interval.
 count_based <-
   bind_rows(
     pairwise |> filter(boundary_a) |> select(country, antigen, method = method_a),
@@ -176,9 +195,7 @@ table_10 <-
 save_table(table_10, "output/tables/table_10.csv")
 
 ## Table 12 ----
-# Somalia: the Phase 2 difference of CBE and VBS from RDS against the
-# difference predicted from Phase 1.
-# format the predicted and observed differences
+# Somalia: the Phase 2 difference of CBE and VBS from RDS against the difference predicted from Phase 1.
 table_12 <-
   transfer |>
   transmute(
@@ -193,10 +210,8 @@ table_12 <-
 save_table(table_12, "output/tables/table_12.csv")
 
 ## Annex Table J1 ----
-# Every pairwise comparison of the methods in Phase 2: the two estimates, the
-# difference with its Newcombe interval, the verdict, and the arm that entered
-# with a count-based interval.
-# estimates of the two methods in each pair
+# Every Phase 2 pairwise comparison: the two estimates, the difference with its Newcombe interval,
+# the verdict, and any arm on a count-based interval.
 pair_estimates <-
   phase2 |>
   transmute(country, antigen = as.character(antigen), method, estimate)
@@ -223,9 +238,7 @@ table_J01 <-
 save_table(table_J01, "output/tables/table_J01.csv")
 
 ## Annex Table J2 ----
-# Somalia: the RDS estimate, the inter-method range and the CBE-RDS and RDS-VBS
-# verdicts under each of the four sets of RDS records.
-# one row per record set and outcome
+# Somalia: the RDS estimate, range and CBE-RDS and RDS-VBS verdicts under each RDS record set.
 table_J02 <-
   record_set_results |>
   transmute(
@@ -244,11 +257,8 @@ save_table(table_J02, "output/tables/table_J02.csv")
 # Figures ----
 
 ## Figure 13 ----
-# Scorecard of agreement and precision for every method and outcome, with the
-# inter-method range as the top row of each country.
-# agreement: a method meets when it is not distinguishable from either other
-# method, and fails (with the number of its two comparisons that differ) when
-# it is distinguishable from one or both
+# Scorecard of agreement and precision, the inter-method range as each country's top row; a method meets
+# agreement when not distinguishable from either other method (else the number that differ).
 agreement <-
   phase2 |>
   select(country, method, antigen) |>
@@ -303,16 +313,13 @@ figure_13 <- scorecard_plot(tiles, c("meets", "fails", "not_readable", "no_thres
 save_figure(figure_13, "output/figures/figure_13.png", height_cm = 7.25 + key$height_cm)
 
 ## Figure 14 ----
-# Each method's estimate and 95% CI, with a bracket over the inter-method
-# range; primary antigens and zero-dose on separate scales.
-# create forest plot
+# Each method's estimate and 95% CI, with a bracket over the inter-method range.
 figure_14 <- coverage_forest(estimates, phase = 2, ranges = ranges)
 save_figure(figure_14, "output/figures/figure_14.png", height_cm = 11)
 
 ## Figure 15 ----
-# Pairwise differences between the methods with their Newcombe intervals, by
-# country and outcome.
-# accent colour for a distinguishable pair, grey otherwise, open point for a count-based arm
+# Pairwise differences with their Newcombe intervals, by country and outcome; accent for a
+# distinguishable pair, open point for a count-based arm.
 grey <- "#9A9AA2"
 pairs <-
   pairwise |>

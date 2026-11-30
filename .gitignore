@@ -1,5 +1,5 @@
-data/raw/
-data/clean/
+data/*
+!data/geo/
 output/
 .DS_Store
 .Rhistory

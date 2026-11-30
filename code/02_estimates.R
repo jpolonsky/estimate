@@ -1,7 +1,7 @@
 # 02_estimates.R
 # Coverage estimates for every sample: Penta1, Penta3, OPV1, OPV3, MCV1, MCV2
 # and zero-dose (no Penta1), from the children reported directly by respondents
-# Reproduces: no report item; writes data/clean/estimates.rds, read by 04-11
+# Reproduces: no report item; writes output/clean/estimates.rds, read by 03-13
 
 # Setup ----
 
@@ -11,22 +11,19 @@ source("code/functions.R")
 
 # Data ----
 
-frames <- read_rds("data/clean/frames.rds")
-tracking <- read_rds("data/clean/rds_tracking.rds")
+frames <- read_rds("output/clean/frames.rds")
+tracking <- read_rds("output/clean/rds_tracking.rds")
 
 # Analysis ----
 
 ## Analytic cohorts ----
-# Enrolled respondents' children (every CBE record is a child), after the
-# analytic exclusions, with zero-dose as no Penta1.
-# keep each sample's directly reported children
+# Enrolled respondents' children (every CBE record is a child) after the analytic exclusions,
+# with zero-dose as no Penta1.
 cohorts <- imap(frames[study_samples], direct_cohort)
 
 ## Household survey and CBE ----
-# Two-stage cluster design (cluster, then household or record) with equal
-# weights: clusters were drawn with probability proportional to population and
-# fully enumerated.
-# estimate each antigen in each HH and CBE sample
+# Two-stage cluster design with equal weights: clusters were drawn with probability
+# proportional to population and fully enumerated.
 cluster_estimates <- map(str_subset(names(cohorts), "_(hh|cbe)$"), \(sample) {
   cohort <- cohorts[[sample]]
   if (str_detect(sample, "cbe")) cohort <- mutate(cohort, cluster_id = cluster, record_ix = record_id)
@@ -41,9 +38,8 @@ cluster_estimates <- map(str_subset(names(cohorts), "_(hh|cbe)$"), \(sample) {
   list_rbind()
 
 ## VBS ----
-# Respondents weighted by the inverse of how often they travel to the venue
-# town where they were met, each respondent a cluster of their children.
-# weight respondents and estimate each antigen in each VBS sample
+# Respondents weighted by the inverse of their travel to the venue town; each respondent is a
+# cluster of their children.
 vbs_estimates <- map(str_subset(names(cohorts), "vbs"), \(sample) {
   cohort <- cohorts[[sample]]
   cohort$weight <- vbs_weight(cohort, sample)
@@ -58,11 +54,8 @@ vbs_estimates <- map(str_subset(names(cohorts), "vbs"), \(sample) {
   list_rbind()
 
 ## RDS ----
-# Successive-sampling estimator on the recruitment network, with the protocol
-# population size and a seed for each sample and outcome. Somalia Phase 2
-# completes the network from the supervisors' tracking sheet. Zero-dose shares
-# the Penta1 seed, so the two estimates sum to 1.
-# build each recruitment network and estimate each antigen
+# Successive-sampling estimator with the protocol population size; Somalia Phase 2 completes
+# the network from the tracking sheet. Zero-dose shares the Penta1 seed, so the two sum to 1.
 rds_estimates <- map(str_subset(names(cohorts), "rds"), \(sample) {
   cohort <- cohorts[[sample]]
   nodes <- rds_network(cohort, antigen_outcomes, tracking = if (sample == "som_phase2_rds") tracking)
@@ -98,4 +91,4 @@ estimates <-
 
 # Save ----
 
-write_rds(estimates, "data/clean/estimates.rds")
+write_rds(estimates, "output/clean/estimates.rds")

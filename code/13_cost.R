@@ -1,4 +1,4 @@
-# 11_cost.R
+# 13_cost.R
 # Cost and resource requirements of each method, the cost at the Penta3
 # stopping point, and the cost detail of Annex L
 # Reproduces: Table 14, Figures 17, 18 and 21, Annex Tables L1-L9, Annex
@@ -12,28 +12,28 @@ source("code/functions.R")
 
 # Data ----
 
-cost_line_items <- read_rds("data/clean/cost_line_items.rds")
-fx_cpi <- read_rds("data/clean/fx_cpi.rds")
-frames <- read_rds("data/clean/frames.rds")
-hours <- read_rds("data/clean/hours.rds")
-stopping_rule <- read_rds("data/clean/stopping.rds")
-estimates <- read_rds("data/clean/estimates.rds")
-tallies <- read_rds("data/clean/tallies.rds")
-record_counts <- read_rds("data/clean/kobo_record_counts.rds")
-cost_shared_items <- read_rds("data/clean/cost_shared_items.rds")
-research_team_cost <- read_rds("data/clean/research_team_cost.rds")
+cost_line_items <- read_rds("output/clean/cost_line_items.rds")
+fx_cpi <- read_rds("output/clean/fx_cpi.rds")
+frames <- read_rds("output/clean/frames.rds")
+hours <- read_rds("output/clean/hours.rds")
+stopping_rule <- read_rds("output/clean/stopping.rds")
+estimates <- read_rds("output/clean/estimates.rds")
+tallies <- read_rds("output/clean/tallies.rds")
+record_counts <- read_rds("output/clean/kobo_record_counts.rds")
+cost_shared_items <- read_rds("output/clean/cost_shared_items.rds")
+research_team_cost <- read_rds("output/clean/research_team_cost.rds")
 
 # the fourteen samples, in report order
 samples <- study_samples
 
 # Analysis ----
 
+# Whole dollars with a dollar sign, as printed
+format_dollars <- function(x) if_else(is.na(x), "–", paste0("$", format_count(x)))
+
 ## Constant 2026 US dollars ----
-# Birr are converted at the mean rate over the phase's fieldwork in Ethiopia,
-# Swiss francs at the mean rate of the calendar year they were budgeted in,
-# and Phase 1 (2025) amounts are taken to 2026 prices with the US CPI-U.
-# birr per US dollar by phase, US dollars per Swiss franc by calendar year,
-# and the 2025-to-2026 price index ratio
+# Birr at the mean rate over the phase's Ethiopian fieldwork, francs at the mean of their budget year,
+# Phase 1 (2025) amounts to 2026 prices with the US CPI-U.
 rates <- function(quantity, country) {
   rows <- filter(fx_cpi, quantity == .env$quantity, country == .env$country)
   set_names(rows$value, rows$phase_or_period)
@@ -55,11 +55,8 @@ cost_line_items <-
   )
 
 ## Cost per sample ----
-# The programmatic cost of each sample (the cost of running the method; the
-# research team's own lines are left out), split into a fixed part and a
-# marginal part that grows with the number of respondents: the variable lines
-# other than training. The tablets are a fixed cost.
-# respondents who reported directly on their own children
+# Programmatic cost (the research team's own lines left out): fixed, and marginal = the variable lines other
+# than training, growing with respondents; the tablets are a fixed cost.
 respondents <- map_int(set_names(samples), \(sample) nrow(analytic_respondents(frames[[sample]], sample)))
 
 # programmatic, variable and marginal cost per sample
@@ -87,19 +84,15 @@ cost <-
   mutate(total_cost_ratio = total_cost / first(total_cost[method == "hh"]), .by = c(country, phase))
 
 ## Field effort ----
-# Total team hours including travel: enumerator time on site and travelling,
-# and supervisor time. CBE recorded no supervisor time.
-# team hours and their ratio to the household survey (Phase 1)
+# Total team hours including travel: enumerator time on site and travelling, and supervisor time (none for CBE);
+# ratio to HH in Phase 1.
 effort <-
   team_hours(hours) |>
   mutate(team_hours_ratio = total_hours / first(total_hours[method == "hh"]), .by = c(country, phase))
 
 ## Interview duration ----
-# Median and interquartile range of the core interview, from the end of
-# consent to the start of the network module, among directly reporting
-# respondents with a valid duration. CBE was recorded on paper, without
-# timestamps.
-# summarise the core interview of each timestamped sample
+# Median and IQR of the core interview (end of consent to start of the network module) among respondents with a
+# valid duration; CBE was on paper, without timestamps.
 duration <-
   str_subset(samples, "cbe", negate = TRUE) |>
   set_names() |>
@@ -115,11 +108,8 @@ duration <-
   list_rbind(names_to = "sample")
 
 ## Cost at the stopping point ----
-# Fixed cost plus the marginal cost per respondent times the respondents at
-# the Penta3 stopping point (and at the 10th and 90th percentiles over
-# enrolment orders), and its ratio to the household survey of the same
-# country.
-# cost for n respondents
+# Fixed plus marginal cost per respondent times the respondents at the Penta3 stopping point (and its 10th and
+# 90th percentiles), and its ratio to HH of the same country.
 cost_at <- function(n, fixed, marginal) fixed + marginal * n
 
 # cost at the stopping point of each Phase 1 sample (median and 10th and 90th
@@ -136,12 +126,8 @@ stopping <-
   mutate(cost_ratio = cost_at_stopping / first(cost_at_stopping[method == "hh"]), .by = country)
 
 ## Cost decomposition ----
-# Training is the variable training cost (left out of marginal cost). The
-# additive total counts each shared cost once: the lines a partner booked once
-# for a country and phase are divided across its methods by their share of
-# directly reporting respondents, and the tablet setting across the methods
-# using tablets (HH, RDS and VBS) the same way.
-# shared lines and the tablet setting of each country and phase
+# Training is the variable training cost; the additive total counts each shared line once, divided across methods
+# by their share of respondents (the tablet setting across HH, RDS and VBS).
 shared_cost <-
   cost_line_items |>
   semi_join(cost_shared_items, by = c("country", "study_phase", "organisation", "item", "amount")) |>
@@ -173,10 +159,8 @@ decomposition <-
   rename(phase = study_phase)
 
 ## Research-team time ----
-# The UNIGE research team's Phase 1 hours at their day rates, with the 13%
-# overhead, in 2026 dollars. Hours logged for both countries are split equally
-# between them, and hours logged for no single method equally across the four.
-# cost of each country and method logged, apportioned to country and method
+# The UNIGE research team's Phase 1 hours at day rates plus 13% overhead, in 2026 dollars; hours for both countries
+# split equally, and hours for no single method equally across the four.
 research_time <-
   research_team_cost |>
   mutate(
@@ -189,10 +173,8 @@ research_time <-
   summarise(research_time = sum(cost * share), .by = c(country, method))
 
 ## Study cost ----
-# Each cost counted once: the partner budgets (additive totals without the
-# tablet setting, whose actual cost is UNIGE's tablet line), UNIGE's non-staff
-# lines, divided equally between the countries, and the research-team time.
-# UNIGE lines in report order, with their labels
+# Each cost counted once: partner additive totals without the tablet setting (UNIGE's tablet line is the actual
+# cost), UNIGE's non-staff lines split between countries, and the research-team time.
 unige_labels <- c(
   Consultants = "Consultants", `Admin assistant` = "Administrative assistant", Avion = "International flights",
   `Hébergement et repas` = "Accommodation and meals", Tablette = "Tablets", Assurance = "Insurance",
@@ -220,10 +202,8 @@ study_cost <- bind_rows(
 )
 
 ## Unit costs ----
-# Marginal and total cost per sampling unit (clusters; RDS seeds and recruits,
-# the respondents other than seeds; venues with a directly reporting
-# caregiver), per contact and per directly reporting respondent.
-# sampling units and contacts of each sample
+# Marginal and total cost per sampling unit (clusters; RDS seeds and recruits; venues with a reporting caregiver),
+# per contact and per directly reporting respondent.
 sampling_units <- map(samples, \(sample) {
   method <- str_extract(sample, "[a-z]+$")
   cohort <- direct_cohort(frames[[sample]], sample)
@@ -240,12 +220,8 @@ sampling_units <- map(samples, \(sample) {
   left_join(sample_contacts(frames, tallies, record_counts), by = "sample")
 
 ## Cost and precision ----
-# Kish's ratio of the cost of a unit of precision in the household survey to
-# that in each method, Phase 1: marginal cost per respondent times the
-# variance per respondent (design effect times p(1 - p) at the household
-# survey's estimate, which cancels), and with each method's own variance per
-# respondent (children observed times the squared standard error).
-# design effect and variance per respondent of the three primary antigens
+# Kish's ratio of the cost of a unit of precision in HH to that in each method (Phase 1): marginal cost per respondent
+# times variance per respondent, by design effect and by each method's own n x SE^2.
 precision <-
   estimates |>
   filter(phase == 1, antigen %in% c("Penta3", "OPV3", "MCV1")) |>
@@ -262,12 +238,8 @@ precision <-
   )
 
 ## Stopping conditions ----
-# The sample size at which each condition was first met on its own and both
-# together, for Penta3, and both for all three primary antigens (the latest
-# of the three in each enrolment order), as medians and 10th to 90th
-# percentiles over orders; an order that never meets a condition counts at
-# the full sample. The cost ratio is at the all-three stopping point.
-# stopping point for all three antigens in each order
+# n at which each condition was first met for Penta3, and both for all three antigens (latest per order), median and
+# 10th-90th percentile; an order never meeting counts at the full sample. Cost ratio at the all-three point.
 all_three <-
   stopping_rule$order_stopping |>
   summarise(stopping_all = if (anyNA(stopping_n)) NA_real_ else max(stopping_n), .by = c(sample, order))
@@ -298,14 +270,8 @@ conditions <-
   )
 
 ## Tablet cost annualised ----
-# The flat tablet setting replaced by the equivalent annual cost of the
-# devices over a useful life of 3 years at a 3% discount rate. One pool of
-# devices per country (Ethiopia 16 bought at CHF 99 each, Somalia 15 at USD
-# 125) served HH, RDS and VBS in both phases; each method is charged for its
-# device-days, the enumerators and supervisors using tablets summed over the
-# calendar days of its fieldwork, with each day's devices shared in proportion
-# to users where methods together exceeded the pool. CBE used paper.
-# replacement value of a device in 2026 dollars, and its equivalent annual cost
+# Tablets annualised over a 3-year life at 3%: one pool per country (Ethiopia 16 at CHF 99, Somalia 15 at USD 125) for HH,
+# RDS and VBS in both phases, charged by device-days, shared by users where methods exceeded the pool.
 devices <- tibble(
   country = c("eth", "som"), n_devices = c(16, 15),
   unit_price = c(99 * usd_per_chf[["cal_2025"]], 125) * cpi_inflator
@@ -356,11 +322,8 @@ cost_verdict <- function(ratio) {
 }
 
 ## Planning calculation ----
-# Respondents required for a 95% CI of a given half-width at a prevalence of
-# 50%, using each Phase 1 sample's own design effect (the mean over Penta3,
-# OPV3 and MCV1) and children per respondent, and their fixed-plus-marginal
-# cost.
-# target margins of error (pp)
+# Respondents for a 95% CI half-width at 50% prevalence, from each Phase 1 sample's design effect (mean over the
+# primary antigens) and children per respondent, with their fixed-plus-marginal cost.
 target_moe <- c(15, 10, 7.5, 5, 3)
 
 # respondents and cost at each margin
@@ -380,12 +343,8 @@ planning <-
 # Tables ----
 
 ## Table 14 ----
-# Cost, cost per directly reporting respondent, team hours, core interview
-# duration and the stopping point, by phase, country and method. Ratios are to
-# the household survey in Phase 1. A double dagger marks the two costs per
-# respondent based on fewer than 100 directly reporting respondents, which
-# the table footnote gives.
-# assemble one row per sample in report order
+# Cost, cost per respondent, team hours, core interview and stopping point by sample, ratios to HH in Phase 1;
+# a double dagger marks a cost per respondent on fewer than 100 respondents.
 table_14_rows <-
   cost |>
   left_join(select(effort, country, phase, method, total_hours, team_hours_ratio), by = c("country", "phase", "method")) |>
@@ -443,10 +402,7 @@ names(table_14) <- str_trim(names(table_14))
 save_table(table_14, "output/tables/table_14.csv")
 
 ## Annex Table L1 ----
-# Total, fixed, marginal and training cost, the additive total and the UNIGE
-# research-team time by sample (Phase 1 only).
-# "1, Ethiopia" row labels
-# one row per sample in report order
+# Total, fixed, marginal and training cost, the additive total and research-team time by sample (Phase 1 only).
 table_L01 <-
   decomposition |>
   left_join(research_time, by = c("country", "method")) |>
@@ -466,10 +422,8 @@ table_L01 <-
 save_table(table_L01, "output/tables/table_L01.csv")
 
 ## Annex Table L2 ----
-# Sample size at which each stopping condition was first met (median and 10th
-# to 90th percentile over enrolment orders), Phase 1, and the cost ratio at the
-# all-three-antigen stopping point.
-# a median with its range, or "Not met"
+# n at which each stopping condition was first met (median, 10th-90th percentile over orders), Phase 1, and the
+# cost ratio at the all-three-antigen stopping point.
 with_range <- \(median, q10, q90) if_else(is.na(median), "Not met", str_glue("{format_count(median)} ({format_count(q10)}–{format_count(q90)})"))
 
 # one row per sample, the country on its first row
@@ -511,10 +465,7 @@ table_L03 <-
 save_table(table_L03, "output/tables/table_L03.csv")
 
 ## Annex Table L4 ----
-# Unit costs at the realised sample: marginal and total cost per sampling
-# unit (RDS total per recruit only), per contact and per directly reporting
-# respondent; a dagger marks fewer than 100 respondents.
-# one row per sample in report order
+# Unit costs at the realised sample (RDS total per recruit only); a dagger marks fewer than 100 respondents.
 table_L04 <-
   cost |>
   left_join(sampling_units, by = "sample") |>
@@ -537,11 +488,8 @@ table_L04 <-
 save_table(table_L04, "output/tables/table_L04.csv")
 
 ## Annex Table L5 ----
-# Cost at the Penta3 stopping point per respondent, per sampling unit (cluster
-# or venue-day; none for RDS, whose seeds were all recruited at the start) and
-# per contact, with units and contacts scaled from the realised sample; an
-# asterisk marks a modelled stopping point.
-# one row per Phase 1 sample
+# Cost at the Penta3 stopping point per respondent, unit (none for RDS: its seeds were all recruited at the start) and
+# contact, scaled from the realised sample; an asterisk marks a modelled stopping point.
 table_L05 <-
   stopping |>
   left_join(select(cost, sample, n_respondents), by = "sample") |>
@@ -561,10 +509,8 @@ table_L05 <-
 save_table(table_L05, "output/tables/table_L05.csv")
 
 ## Annex Table L6 ----
-# Marginal cost per respondent, design effect and cost per effective
-# respondent for Penta3, and the Kish ratio for each primary antigen and with
-# each method's own Penta3 variance, Phase 1.
-# one row per sample
+# Marginal cost per respondent, design effect and cost per effective respondent for Penta3, and the Kish ratio per
+# primary antigen and with each method's own Penta3 variance, Phase 1.
 table_L06 <-
   precision |>
   select(sample, country, method, antigen, marginal_cost_per_respondent, deff, ratio, ratio_own) |>
@@ -586,9 +532,7 @@ table_L06 <-
 save_table(table_L06, "output/tables/table_L06.csv")
 
 ## Annex Table L7 ----
-# Exchange rates (means of daily mid-market rates) and the CPI-U price
-# adjustment used to express costs in constant 2026 US dollars.
-# a date window in words
+# Exchange rates (means of daily mid-market rates) and the CPI-U adjustment to constant 2026 US dollars.
 window_text <- function(start, end) {
   start <- as.Date(start)
   end <- as.Date(end)
@@ -620,10 +564,8 @@ table_L07 <- tibble(
 save_table(table_L07, "output/tables/table_L07.csv")
 
 ## Annex Table L8 ----
-# Cost at the Penta3 stopping point with the flat tablet setting and with the
-# tablet cost annualised, Phase 1, and the verdict against the 1.10 and 1.25
-# ratios to HH; an asterisk marks a modelled stopping point.
-# one row per Phase 1 sample
+# Cost at the Penta3 stopping point with the flat and annualised tablet cost, Phase 1, and the verdict against
+# 1.10 and 1.25; an asterisk marks a modelled stopping point.
 table_L08 <-
   annualised |>
   filter(phase == 1) |>
@@ -644,9 +586,7 @@ table_L08 <-
 save_table(table_L08, "output/tables/table_L08.csv")
 
 ## Annex Table L9 ----
-# Total cost and cost per directly reporting respondent with the flat tablet
-# setting and annualised; a dagger marks fewer than 100 respondents.
-# one row per sample in report order
+# Total cost and cost per respondent with the flat and annualised tablet setting; a dagger marks fewer than 100.
 table_L09 <-
   annualised |>
   mutate(method = factor(method, levels = method_order), few = if_else(n_respondents < 100, "†", "")) |>
@@ -665,9 +605,7 @@ save_table(table_L09, "output/tables/table_L09.csv")
 # Figures ----
 
 ## Figure 17 ----
-# Programmatic cost of each sample divided by cost category, labelled with
-# the total and the cost per directly reporting respondent.
-# cost categories in stacking order, darkest first
+# Programmatic cost of each sample by category, labelled with the total and the cost per respondent.
 cost_categories <- c(
   coordination_field = "Coordination and supervision",
   direct_field = "Field operations and equipment",
@@ -732,10 +670,8 @@ figure_17 <-
 save_figure(figure_17, "output/figures/figure_17.png", height_cm = 12)
 
 ## Figure 18 ----
-# Total cost, total team hours and cost at the Penta3 stopping point of CBE,
-# RDS and VBS as ratios to the household survey (Phase 1), with the 1.10 and
-# 1.25 standards. A modelled stopping point is an open, labelled square.
-# measures and their marker shapes
+# Total cost, team hours and cost at the Penta3 stopping point as ratios to HH (Phase 1), with the 1.10 and 1.25
+# standards; a modelled stopping point is an open, labelled square.
 resource_measures <- c(total_cost = "Total cost", team_hours = "Total team hours", stopping_cost = "Cost at the Penta3 stopping point")
 
 # the three ratios of CBE, RDS and VBS, Phase 1
@@ -785,12 +721,8 @@ figure_18 <-
 save_figure(figure_18, "output/figures/figure_18.png", height_cm = 10)
 
 ## Figure 21 ----
-# Penta3 along the realised enrolment order: the width of the 95% CI against
-# the 10-point threshold, and the estimate minus the final estimate within a
-# 5-point band; below, the stopping point (median and 10th to 90th percentile
-# over random orders, or an open square past the end of fieldwork where it is
-# modelled).
-# panel rows, with a muted note under each title
+# Penta3 along the realised order: CI width against 10 pp and the drift from the final estimate within 5 pp; below,
+# the stopping point over random orders (an open square past fieldwork where modelled).
 trajectory_measures <- c(precision = "Precision", stability = "Stability", stopping = "Stopping point")
 trajectory_notes <- c(
   precision = "95% CI width (pp),<br>realised enrolment order",
@@ -880,10 +812,7 @@ figure_21 <-
 save_figure(figure_21, "output/figures/figure_21.png", height_cm = 12)
 
 ## Annex Figure L1 ----
-# Respondents required (logarithmic scale) and total cost by target margin of
-# error, by country, with each method labelled at the end of its line and the
-# report's 5-point criterion dashed.
-# panel rows and the criterion's position on x
+# Respondents required (log scale) and total cost by target margin of error, the report's 5-point criterion dashed.
 planning_measures <- c(respondents = "Respondents required", cost = "Total cost (US$, thousands)")
 criterion_x <- match(5, target_moe)
 

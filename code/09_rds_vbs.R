@@ -1,7 +1,8 @@
-# 07_rds_vbs.R
+# 09_rds_vbs.R
 # Method diagnostics: VBS travel frequency, mobility weights and venues; design
 # effects; RDS recruitment, homophily and convergence
-# Reproduces: Annex Tables E1-E5, Annex Figures E1-E4
+# Reproduces: Annex Tables E1-E5, Annex Figures E1-E4; writes the Phase 1 RDS
+# diagnostics to output/results/
 
 # Setup ----
 
@@ -11,10 +12,10 @@ source("code/functions.R")
 
 # Data ----
 
-frames <- read_rds("data/clean/frames.rds")
-estimates <- read_rds("data/clean/estimates.rds")
-tracking <- read_rds("data/clean/rds_tracking.rds")
-stopping_rule <- read_rds("data/clean/stopping.rds")
+frames <- read_rds("output/clean/frames.rds")
+estimates <- read_rds("output/clean/estimates.rds")
+tracking <- read_rds("output/clean/rds_tracking.rds")
+stopping_rule <- read_rds("output/clean/stopping.rds")
 
 # the samples of each method, in report order
 samples <- study_samples
@@ -33,12 +34,8 @@ country_phase <- function(country, phase) str_c(country_labels[country], ", ", p
 # Analysis ----
 
 ## VBS travel frequency and mobility weights ----
-# Each directly reporting caregiver's answer on how often they travelled to the
-# town of the venue where they were met, with the score and relative weight the
-# primary VBS estimator gives that answer (Galkayo North answers were per week
-# and are put on a 4-week basis), and the Kish design effect of the weights
-# over child records.
-# town and the period each town's question asked about
+# Each caregiver's travel answer for the venue town with the score and weight the estimator gives it (Galkayo
+# North asked per week, put on a 4-week basis), and the Kish design effect of the weights over child records.
 vbs_town <- function(cohort, sample) {
   switch(
     sample,
@@ -87,10 +84,8 @@ travel_weights <-
 kish <- travel |> summarise(kish_deff = n() * sum(weight^2) / sum(weight)^2, .by = c(country, phase))
 
 ## VBS coverage by venue ----
-# Each outcome within each venue, on the sample's weighted design. A venue with
-# fewer than 10 children observed has no estimate; an estimate of 0 or 100%
-# takes the count-based Wilson interval.
-# estimate each outcome in each venue of each sample
+# Each outcome within each venue on the weighted design; no estimate below 10 children, and
+# 0 or 100% takes the count-based Wilson interval.
 venue_estimates <- map(vbs_samples, \(sample) {
   cohort <- cohorts[[sample]]
   cohort$weight <- vbs_weight(cohort, sample)
@@ -124,11 +119,8 @@ venue_estimates <- map(vbs_samples, \(sample) {
   left_join(sample_parts(vbs_samples), by = "sample")
 
 ## Design effects ----
-# The variance of each primary estimate divided by that of a simple random
-# sample of the children observed, and, for the cluster designs, the
-# intraclass correlation from the design effect of the cluster totals and the
-# mean children per cluster.
-# design effect of every sample and outcome
+# Variance of each estimate over that of a simple random sample of the children observed, and for cluster
+# designs the ICC from the design effect of cluster totals and mean children per cluster.
 counts <- event_counts(frames)
 design_effects <-
   estimates |>
@@ -161,11 +153,8 @@ iccs <- map(str_subset(samples, "hh|cbe"), \(sample) {
   list_rbind()
 
 ## RDS recruitment networks ----
-# The recruitment network of each RDS sample as estimated: one node per
-# respondent, plus in Somalia Phase 2 the recruiters named on the tracking
-# sheet who were not interviewed. Each node's wave is its distance from the
-# start of its chain.
-# build each network, with waves and chains
+# Each RDS network as estimated (Somalia Phase 2 adds the tracking sheet's uninterviewed recruiters);
+# a node's wave is its distance from the start of its chain.
 networks <- map(set_names(rds_samples), \(sample) {
   cohort <- cohorts[[sample]]
   nodes <- rds_network(cohort, outcome_fields, tracking = if (sample == "som_phase2_rds") tracking) |> as.data.frame()
@@ -181,12 +170,8 @@ networks <- map(set_names(rds_samples), \(sample) {
 })
 
 ## Recruitment structure ----
-# Seeds (and those who recruited at least one respondent), respondents, chains
-# (and those of 10 or more nodes), waves of the respondents, the largest
-# chain's share of nodes, and the mean recruits per recruiter. Recruiters named
-# but not interviewed count in the chains and recruits, not in respondents or
-# waves.
-# summarise each network
+# Seeds (productive), respondents, chains (10 or more nodes), waves, largest chain share and recruits per
+# recruiter; uninterviewed recruiters count in chains and recruits only.
 recruitment <- imap(networks, \(network, sample) {
   nodes <- network$nodes
   respondents <- distinct(network$cohort, id_participant_calc, .keep_all = TRUE)
@@ -204,6 +189,7 @@ recruitment <- imap(networks, \(network, sample) {
     median_wave = median(waves),
     p25_wave = quantile(waves, 0.25, names = FALSE),
     p75_wave = quantile(waves, 0.75, names = FALSE),
+    largest_chain_n = max(chain_size),
     largest_chain_pct = 100 * max(chain_size) / nrow(nodes),
     recruits_per_recruiter = mean(table(nodes$id_referring[nodes$id_referring != "0"]))
   )
@@ -212,19 +198,17 @@ recruitment <- imap(networks, \(network, sample) {
   left_join(sample_parts(rds_samples), by = "sample")
 
 ## Recruitment homophily ----
-# For each variable, the recruiter and recruit pairs in the same category
-# divided by the number expected if respondents recruited at random with
-# respect to the variable (1: no homophily), over the pairs in which both have
-# a value. A respondent's outcome is their children's, left out where their
-# children differ. Education is in four stages; wealth is the asset group.
-# homophily of one variable, with the share of same-category pairs and
-# whether any expected cell count of the pair table is below 5
+# Same-category recruiter-recruit pairs over those expected at random (1: no homophily); a respondent's
+# outcome is their children's, left out where they differ; wealth is the asset group.
 homophily <- function(design, values, population) {
   design$hom_variable <- factor(values)
   fit <- homophily.estimates(design, outcome.variable = "hom_variable", recruitment = TRUE, N = population)
   pairs <- as.matrix(unclass(fit@estimate))
-  expected <- suppressWarnings(chisq.test(pairs))$expected
-  tibble(homophily = as.numeric(attr(fit@estimate, "homophily")), same_pct = 100 * sum(diag(pairs)) / sum(pairs), sparse = min(expected) < 5)
+  test <- suppressWarnings(chisq.test(pairs))
+  tibble(
+    homophily = as.numeric(attr(fit@estimate, "homophily")), same_pct = 100 * sum(diag(pairs)) / sum(pairs), sparse = min(test$expected) < 5,
+    chisq_p = if (is.finite(test$p.value)) test$p.value else NA_real_
+  )
 }
 
 # variables in display order
@@ -254,10 +238,8 @@ homophily_results <- imap(networks, \(network, sample) {
   left_join(sample_parts(rds_samples), by = "sample")
 
 ## Cumulative estimates within chains ----
-# Penta3 among respondents in interview order (date, then wave), within each
-# chain and over the whole sample, each respondent weighted by the inverse of
-# their network size. A descriptive trajectory, not the RDS estimator.
-# cumulative inverse-degree weighted Penta3 per chain and overall
+# Penta3 in interview order within each chain and overall, weighted by inverse network size:
+# a descriptive trajectory, not the RDS estimator.
 chain_trajectories <- imap(networks, \(network, sample) {
   d <-
     network$nodes |>
@@ -273,6 +255,58 @@ chain_trajectories <- imap(networks, \(network, sample) {
 }) |>
   list_rbind() |>
   left_join(sample_parts(rds_samples), by = "sample")
+
+## Phase 1 RDS diagnostics ----
+# Recruitment, network size, recruits per respondent, homophily, convergence over
+# waves and along the realised order, and the call records, in one long table.
+rds_diagnostics <- map(c(eth = "eth_phase1_rds", som = "som_phase1_rds"), \(sample) {
+  country <- str_sub(sample, 1, 3)
+  nodes <- networks[[sample]]$nodes
+  r <- filter(recruitment, .data$sample == .env$sample)
+  row <- \(section, item, value, unit) tibble(country, section, item, value = as.character(value), unit)
+  ids <- as.character(nodes$id_participant_calc)
+  parent <- match(as.character(nodes$id_referring), ids)
+  recruits <- tabulate(parent[!is.na(parent)], nbins = length(ids))
+  tree_size <- as.numeric(table(nodes$chain))
+  degree <- quantile(nodes$degree, c(0, 0.25, 0.5, 0.75, 1), names = FALSE)
+  h <- filter(homophily_results, .data$sample == .env$sample)
+  homophily_keys <- c(OPV3 = "opv_3", Penta3 = "penta_3", MCV1 = "measles_1", `Zero-dose status` = "zero_dose", Residence = "residence", Education = "education", `Household wealth` = "wealth_grp")
+  h <- h[match(names(homophily_keys), h$variable), ]
+  waves <- filter(stopping_rule$wave_truncation, .data$country == .env$country)
+  realised <- filter(stopping_rule$realised, .data$sample == .env$sample)
+  respondents <- distinct(frames[[sample]], record_ix, .keep_all = TRUE)
+  bind_rows(
+    row("recruitment", c("n_respondents", "n_seeds_enrolled", "n_seeds_productive", "max_wave", "median_wave", "n_chains", "n_chains_ge10", "largest_chain_n", "largest_chain_share", "mean_recruits_per_recruiter"),
+        c(r$n_respondents, r$n_seeds, r$n_seeds_productive, r$max_wave, r$median_wave, r$n_chains, r$n_chains_10, r$largest_chain_n, r$largest_chain_n / nrow(nodes), r$recruits_per_recruiter),
+        c(rep("count or mean", 8), "proportion", "count or mean")),
+    row("degree", c("min", "p25", "median", "p75", "max", "mean"), c(degree, mean(nodes$degree)), "contacts"),
+    row("recruits", c(str_c("respondents_with_", 0:3, "_recruits"), "respondents_with_4plus_recruits"), c(map_int(0:3, \(k) sum(recruits == k)), sum(recruits >= 4)), "respondents"),
+    row("recruits", c("trees", "tree_size_min", "tree_size_median", "tree_size_max"), c(length(tree_size), min(tree_size), median(tree_size), max(tree_size)), c("trees", rep("respondents", 3))),
+    row("homophily", c(rbind(str_c(homophily_keys, "_homophily"), str_c(homophily_keys, "_chisq_p"))), c(rbind(h$homophily, h$chisq_p)), rep(c("ratio", "p"), 7)),
+    map(names(outcome_keys), \(key) {
+      # the first wave from which the cumulative estimate stays within 2 pp of its final value
+      p <- filter(waves, outcome == key) |> arrange(wave)
+      off <- which(abs(p$estimate - last(p$estimate)) > 0.02)
+      stable <- if (length(off) == 0) p$wave[1] else if (max(off) >= nrow(p)) NA else p$wave[max(off) + 1]
+      row("convergence", str_c(key, c("_wave_within_2pp", "_n_at_that_wave")), c(stable, if (is.na(stable)) NA else p$n_respondents[p$wave == stable]), c("wave", "respondents"))
+    }) |>
+      list_rbind(),
+    map(names(outcome_keys), \(key) {
+      p <- filter(realised, outcome == antigen_outcomes[[outcome_keys[[key]]]]) |> arrange(n)
+      at <- map_dbl(c(0.25, 0.5, 0.75), \(f) p$estimate[which.min(abs(p$n - f * max(p$n)))])
+      row("order_drift", str_c(key, "_at_", c(25, 50, 75), "pct_minus_final"), 100 * (at - last(p$estimate)), "pp")
+    }) |>
+      list_rbind(),
+    map(c("call_purpose", "call_answered", "any_referral", "consent"), \(field) {
+      counts <- table(as.character(respondents[[field]]), useNA = "ifany")
+      row("calls", str_c(field, ": ", replace_na(names(counts), "missing")), as.vector(counts), "forms")
+    }) |>
+      list_rbind(),
+    # referral was by telephone and participant identifiers, so there is no coupon return rate
+    row("referral", "referral_mechanism", "Remote referral by telephone and participant identifiers; no physical coupons distributed; a coupon code was issued only once a person was recruited, so a coupon return rate does not apply", "text")
+  )
+}) |>
+  list_rbind()
 
 # Tables ----
 
@@ -293,9 +327,7 @@ table_E01 <-
 save_table(table_E01, "output/tables/table_E01.csv")
 
 ## Annex Table E2 ----
-# Score and relative weight of each answer as applied, by site (a dash where no
-# caregiver gave the answer), and the Kish design effect of the weights.
-# one cell per site listing the four trip categories
+# Score and weight of each answer by site (a dash where no caregiver gave it), and the Kish design effect.
 trip_cells <- function(values, answers, digits) {
   map_chr(travel_levels[1:4], \(level) if (level %in% answers) format_number(values[answers == level], digits) else "–") |> str_c(collapse = " / ")
 }
@@ -321,9 +353,7 @@ table_E02 <-
 save_table(table_E02, "output/tables/table_E02.csv")
 
 ## Annex Table E3 ----
-# Design effect and ICC by sample and outcome; a dagger marks fewer than five
-# children with or without the outcome.
-# one row per sample, DEFF then ICC columns
+# Design effect and ICC by sample and outcome; a dagger marks fewer than five children with or without the outcome.
 table_E03 <-
   design_effects |>
   left_join(iccs, by = c("sample", "antigen")) |>
@@ -360,9 +390,7 @@ table_E04 <-
 save_table(table_E04, "output/tables/table_E04.csv")
 
 ## Annex Table E5 ----
-# Homophily with the percentage of same-category pairs; a dagger marks fewer
-# than five pairs expected in a cell of the recruiter-by-recruit table.
-# one row per variable, one column per sample
+# Homophily with the percentage of same-category pairs; a dagger marks fewer than five expected pairs in a cell.
 table_E05 <-
   homophily_results |>
   arrange(phase, country) |>
@@ -382,12 +410,8 @@ save_table(table_E05, "output/tables/table_E05.csv")
 # Figures ----
 
 ## Annex Figure E1 ----
-# Each venue's estimate and 95% CI per outcome, venues grouped by country and
-# phase, with the children per venue in the right-hand column; in Phase 1 the
-# household survey's estimate and 95% CI.
-# venue names as the annex text gives them: short Phase 1 names and the
-# unnamed Somalia Phase 2 bus station spelt out, "Hospital" capitalised in a
-# proper name
+# Each venue's estimate and 95% CI by country and phase, with its children, and HH in Phase 1;
+# venue names as the annex gives them.
 venue_display <- c(
   "Inseno bus" = "Inseno bus station", "Worabe bus" = "Worabe bus station",
   "G North market" = "Galkayo North market", "G North MCH" = "Galkayo North MCH",
@@ -471,10 +495,8 @@ figure_E1 <-
 save_figure(figure_E1, "output/figures/figure_E1.png", height_cm = 12.5)
 
 ## Annex Figure E2 ----
-# The RDS estimate and 95% CI after each respondent in the realised recruitment
-# order, Phase 1, with the final estimate and the household survey's estimate
-# and 95% CI; the zero-dose panels have their own scale.
-# legend entries and their colours
+# The RDS estimate and 95% CI after each respondent in the realised order, Phase 1, with the final and
+# HH estimates; zero-dose has its own scale.
 series_names <- c(rds = "RDS estimate and 95% CI", final = "RDS final estimate", hh = "HH estimate and 95% CI")
 series_colours <- set_names(c(method_colours[["rds"]], ink[["muted"]], method_colours[["hh"]]), series_names)
 
@@ -529,10 +551,8 @@ figure_E2 <-
 save_figure(figure_E2, "output/figures/figure_E2.png", height_cm = 9.5)
 
 ## Annex Figure E3 ----
-# The recruitment chains of each RDS sample, one panel per country and phase:
-# chains left to right by size, each node at its wave, seeds as squares, and
-# respondents filled when their child had received Penta3.
-# panel labels and the grey of the no-value marks
+# The recruitment chains of each RDS sample: chains by size, nodes at their wave, seeds as squares,
+# filled when the child had Penta3.
 panel_label <- \(country, phase) str_c(country_labels[country], " · Phase ", phase)
 no_value_grey <- "#D6D6DC"
 
@@ -609,10 +629,8 @@ figure_E3 <- wrap_plots(figure_E3_forest, tree_key(), ncol = 1, heights = c(40, 
 save_figure(figure_E3, "output/figures/figure_E3.png", height_cm = 17.5)
 
 ## Annex Figure E4 ----
-# Cumulative Penta3 within chains in interview order: chains of 20 or more
-# respondents in colour with a point at their final value, chains of 5 to 19
-# in grey, the whole sample in black, and the reported RDS estimate dashed.
-# chains by length, and the panel of each sample
+# Cumulative Penta3 within chains: chains of 20+ in colour, 5 to 19 in grey, the whole sample in
+# black and the RDS estimate dashed.
 trajectories <-
   chain_trajectories |>
   mutate(
@@ -648,3 +666,8 @@ figure_E4 <-
   theme(strip.text = element_text(hjust = 0, face = "bold"))
 
 save_figure(figure_E4, "output/figures/figure_E4.png", height_cm = 11)
+
+# Save ----
+
+dir.create("output/results", showWarnings = FALSE, recursive = TRUE)
+write_csv(rds_diagnostics, "output/results/rds_diagnostics_phase1_appendix.csv")

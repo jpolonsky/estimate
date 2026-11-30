@@ -1,4 +1,4 @@
-# 09_network.R
+# 12_network.R
 # The network module: what it collected, and network scale-up estimators
 # against the household survey (Phase 1) and the directly reported estimates
 # Reproduces: Figure 16, Annex Tables K1-K8
@@ -14,10 +14,10 @@ replicates <- 2000
 
 # Data ----
 
-frames <- read_rds("data/clean/frames.rds")
-network <- read_rds("data/clean/network.rds")
-tracking <- read_rds("data/clean/rds_tracking.rds")
-estimates <- read_rds("data/clean/estimates.rds")
+frames <- read_rds("output/clean/frames.rds")
+network <- read_rds("output/clean/network.rds")
+tracking <- read_rds("output/clean/rds_tracking.rds")
+estimates <- read_rds("output/clean/estimates.rds")
 
 # the Phase 1 samples with a network module, and the three primary antigens
 samples <- c("eth_phase1_hh", "som_phase1_hh", "eth_phase1_rds", "som_phase1_rds", "eth_phase1_vbs", "som_phase1_vbs")
@@ -26,13 +26,8 @@ outcomes <- antigen_outcomes[c("Penta3", "OPV3", "MCV1")]
 # Analysis ----
 
 ## Direct arm ----
-# Each respondent's weighted sum of children with the outcome (num) and of
-# children with an observed outcome (den), so that sum(num) / sum(den) is the
-# sample's directly reported estimate: equal weights for HH, mobility weights
-# for VBS, and for RDS the successive-sampling weight of the respondent times
-# their number of children.
-# respondent sums of the direct arm, with each RDS respondent's recruitment
-# chain (the seed it descends from)
+# Each respondent's weighted sums of children with the outcome (num) and observed (den), so sum(num) / sum(den)
+# is the direct estimate (HH equal weights, VBS mobility, RDS SS weight times children), with each RDS chain.
 direct_arm <- function(sample, cohort, outcomes) {
   if (str_detect(sample, "hh|vbs")) {
     weight <- if (str_detect(sample, "vbs")) vbs_weight(cohort, sample) else rep(1, nrow(cohort))
@@ -64,14 +59,8 @@ direct_arm <- function(sample, cohort, outcomes) {
 }
 
 ## Network arm ----
-# For each respondent: the network children reported on (r), the stated number
-# of network children (dg), and per antigen the children reported vaccinated
-# (y) and those whose status was known (k). For the visibility adjustment, the
-# respondent's own children with the outcome (kcd1) and those weighted by the
-# share of the respondent's answered network-child rows where the child's
-# caregiver was said to know the respondent's own child's status (kc1). Every
-# enrolled respondent is marked as a network respondent (is_network).
-# assemble one respondent matrix per sample
+# Per respondent: network children reported (r), stated (dg), vaccinated (y) and known (k) per antigen; own children
+# with the outcome (kcd1) and weighted by the share whose caregiver knew the respondent's child's status (kc1).
 respondent_matrix <- function(sample, outcomes) {
   id_field <- if (str_detect(sample, "rds")) "id_participant_calc" else "record_ix"
   cohort <- direct_cohort(frames[[sample]], sample)
@@ -129,10 +118,8 @@ respondent_matrix <- function(sample, outcomes) {
 }
 
 ## Estimators ----
-# Known-status prevalence (y / k), the NSUM estimator (y / dg) and the
-# visibility-adjusted NSUM estimator (y / dg divided by kc1 / kcd1, undefined
-# above 1), each against the direct estimate sum(num) / sum(den).
-# the three estimators and the direct estimate from column sums
+# Known-status prevalence (y / k), NSUM (y / dg) and visibility-adjusted NSUM (divided by kc1 / kcd1,
+# undefined above 1), each against the direct estimate.
 estimators <- function(sums, antigen) {
   col <- \(name) sums[, paste0(antigen, ".", name)]
   ratio <- \(num, den) if_else(den > 0, num / den, NA_real_)
@@ -147,11 +134,8 @@ estimators <- function(sums, antigen) {
 }
 
 ## Bootstrap ----
-# Units (HH clusters, VBS and RDS respondents) resampled with replacement,
-# 2,000 times, re-estimating every quantity in each replicate; the interval for
-# the difference from the direct estimate is the 2.5th to 97.5th percentile of
-# the paired replicate differences (missing when fewer than 95% are finite).
-# percentile interval
+# Units (HH clusters, VBS and RDS respondents) resampled 2,000 times; the interval of the difference from the direct
+# estimate is the 2.5th to 97.5th percentile of paired differences (missing when fewer than 95% are finite).
 percentile <- function(x) {
   finite <- x[is.finite(x)]
   if (length(x) == 0 || length(finite) < 0.95 * length(x)) return(c(NA_real_, NA_real_))
@@ -191,11 +175,8 @@ network_estimates <- map(samples, \(sample) {
   list_rbind()
 
 ## Network-module descriptions ----
-# What the network module collected in each sample: the respondents (every
-# enrolled respondent) and their network-child reports, the share of reports
-# with a known status by antigen, the certainty ratings, the women reported by
-# relationship category, network size, and reports that match another report
-# on the child's name, place and sex.
+# What the network module collected: respondents and reports, the share with a known status, certainty, women by
+# relationship, network size, and reports matching another on the child's name, place and sex.
 network_samples <- intersect(study_samples, names(network))
 phase1_samples <- intersect(study_samples, samples)
 
@@ -273,13 +254,8 @@ caregiver_knows <- map(phase1_samples, \(sample) {
   arrange(factor(sample, levels = phase1_samples), answer)
 
 ## Network estimators for the annex ----
-# Each estimator for every network sample of Phase 1 and the Phase 2 RDS
-# samples, on the four outcomes (zero-dose from the reports of no pentavalent
-# dose), with its own interval: a linearised ratio standard error with a Wilson
-# interval for known-status prevalence and the NSUM estimator (t on the design
-# degrees of freedom for HH and VBS, 1.96 for RDS), and the bootstrap
-# percentile interval for the visibility-adjusted estimator. RDS estimates also
-# carry intervals from resampling whole recruitment chains.
+# Each estimator on the four outcomes with its own interval: linearised SE and Wilson for prevalence and NSUM (t on design df;
+# RDS 1.96), the bootstrap percentile for the visibility adjustment; RDS also by resampling whole chains.
 annex_outcomes <- antigen_outcomes[primary_outcomes]
 annex_samples <- c(samples, "eth_phase2_rds", "som_phase2_rds")
 estimator_names <- c("known_status", "nsum", "visibility_adjusted")
@@ -363,12 +339,8 @@ network_cells <- map(annex_samples, \(sample) {
   mutate(interpretable = !is.na(estimate) & !small_arm & !(country == "eth" & antigen == "Zero-dose"))
 
 ## Comparison with the household survey ----
-# Phase 1: within the household survey, the network estimate against the
-# directly reported estimate of the same sample, by the paired bootstrap; for
-# RDS and VBS, against the household survey by Newcombe's interval (count-based
-# for a boundary arm), RDS called distinguishable only when the interval from
-# resampling recruitment chains also excludes zero.
-# household-survey reference with its counts
+# Phase 1: within HH, network against direct by the paired bootstrap; RDS and VBS against HH by Newcombe, RDS
+# distinguishable only when the chain-resampled interval also excludes zero.
 counts <- event_counts(frames)
 reference <-
   estimates |>
@@ -410,10 +382,8 @@ phase1_cells$not_different <- if_else(phase1_cells$method == "rds", phase1_cells
 direct_performance <- phase1_performance(estimates, counts)
 
 ## Agreement with direct report, Phase 2 RDS ----
-# Each network estimate against the sample's own directly reported estimate:
-# agreement when the paired respondent-resampled or the chain-resampled
-# interval of the difference contains zero.
-# score each Phase 2 cell
+# Each network estimate against its own sample's direct estimate: agreement when the respondent- or
+# chain-resampled interval of the difference contains zero.
 phase2_cells <-
   network_cells |>
   filter(phase == 2, interpretable) |>
@@ -427,10 +397,8 @@ phase2_cells <-
 # Tables ----
 
 ## Annex Table K1 ----
-# Respondents, network-child reports and the share of reports with a known
-# status, by antigen; a double bar marks a sample with no report that a child
-# never received a pentavalent dose.
-# label of a sample: country, phase
+# Respondents, reports and the share with a known status by antigen; a double bar marks a sample with no
+# report of a child never given a pentavalent dose.
 sample_label <- \(sample) paste0(country_labels[str_sub(sample, 1, 3)], ", ", str_extract(sample, "(?<=phase)\\d"))
 method_label <- \(sample) str_to_upper(str_extract(sample, "[a-z]+$"))
 
@@ -448,9 +416,7 @@ table_K01 <-
 save_table(table_K01, "output/tables/table_K01.csv")
 
 ## Annex Table K2 ----
-# Certainty rating of the reported status of network children, by vaccine (%
-# of network-child reports).
-# one row per sample and vaccine
+# Certainty rating of the reported status of network children, by vaccine (% of reports).
 table_K02 <-
   certainty |>
   mutate(value = format_number(100 * share)) |>
@@ -465,9 +431,7 @@ table_K02 <-
 save_table(table_K02, "output/tables/table_K02.csv")
 
 ## Annex Table K3 ----
-# Women reported in the network module by relationship category (% of all
-# women reported), with the number reported, Phase 1.
-# one row per category, samples across columns
+# Women reported in the network module by relationship category (% of women), with the number, Phase 1.
 column_label <- \(sample) paste(country_labels[str_sub(sample, 1, 3)], method_label(sample))
 table_K03 <-
   bind_rows(
@@ -481,9 +445,7 @@ table_K03 <-
 save_table(table_K03, "output/tables/table_K03.csv")
 
 ## Annex Table K4 ----
-# Network size, respondents reporting no network member, and network-child
-# reports matching another report, Phase 1.
-# one row per sample
+# Network size, respondents reporting no network member, and reports matching another report, Phase 1.
 table_K04 <-
   network_size |>
   transmute(
@@ -497,9 +459,7 @@ table_K04 <-
 save_table(table_K04, "output/tables/table_K04.csv")
 
 ## Annex Table K5 ----
-# Network-child reports with a known status by the answer on whether the
-# child's caregiver knew the status of the respondent's own child, Phase 1 (%).
-# one row per sample and answer given
+# Reports with a known status by whether the caregiver knew the respondent's own child's status, Phase 1 (%).
 table_K05 <-
   caregiver_knows |>
   mutate(first = !duplicated(sample)) |>
@@ -514,12 +474,8 @@ table_K05 <-
 save_table(table_K05, "output/tables/table_K05.csv")
 
 ## Annex Table K6 ----
-# RMSE over the three primary antigens against the household-survey estimate
-# (pp), Phase 1, by estimator, method and country; within the household survey
-# the reference is the directly reported estimate of the same sample. (a) marks
-# a cell left out because the visibility-adjusted estimate exceeded 100%, (b) a
-# cell entered as a point without an interval.
-# row labels of the estimators
+# Phase 1 RMSE (pp) over the primary antigens against HH (within HH, the direct estimate), by estimator; (a) a cell
+# left out where the visibility adjustment exceeded 100%, (b) a cell entered as a point.
 estimator_labels_annex <- c(
   direct = "Directly reported (method's own)", known_status = "Known-status prevalence", nsum = "NSUM estimator",
   visibility_adjusted = "Visibility-adjusted NSUM estimator"
@@ -557,11 +513,8 @@ table_K06 <- estimator_table(bind_rows(direct_rmse, network_rmse))
 save_table(table_K06, "output/tables/table_K06.csv")
 
 ## Annex Table K7 ----
-# Phase 1 primary-antigen comparisons not distinguishable from the household
-# survey, by estimator, method and country, and those whose bounds contain the
-# household-survey estimate; for RDS, in brackets, those not distinguishable on
-# the respondent-resampled interval alone.
-# count the comparisons with a verdict
+# Phase 1 comparisons not distinguishable from HH and those whose bounds contain it; for RDS, in brackets,
+# those not distinguishable on the respondent-resampled interval alone.
 not_distinguishable <-
   primary_cells |>
   filter(interpretable, !is.na(not_different)) |>
@@ -590,11 +543,8 @@ table_K07 <- estimator_table(bind_rows(direct_verdicts, not_distinguishable, bou
 save_table(table_K07, "output/tables/table_K07.csv")
 
 ## Annex Table K8 ----
-# Phase 2 RDS comparisons in which the network estimate agreed with the
-# directly reported estimate (Penta3, OPV3 and MCV1 in each country and
-# zero-dose prevalence in Somalia), with the mean absolute difference over the
-# primary-antigen comparisons.
-# one row per estimator
+# Phase 2 RDS comparisons where the network estimate agreed with the direct one (primary antigens; zero-dose in
+# Somalia), with the mean absolute difference.
 table_K08 <-
   phase2_cells |>
   summarise(
@@ -612,11 +562,8 @@ save_table(table_K08, "output/tables/table_K08.csv")
 # Figures ----
 
 ## Figure 16 ----
-# Difference of each network estimator from the directly reported estimate,
-# with its bootstrap interval, by country, method and antigen. Estimates shown
-# are those that are defined and, for the visibility adjustment, rest on at
-# least 30 of the respondents' own children.
-# keep the interpretable estimates
+# Each network estimator's difference from the direct estimate with its bootstrap interval; shown where defined
+# and, for the visibility adjustment, resting on at least 30 own children.
 estimator_labels <- c(known_status = "Known-status prevalence", nsum = "NSUM estimator", visibility_adjusted = "Visibility-adjusted NSUM estimator")
 methods <- c("hh", "rds", "vbs")
 plotted <-

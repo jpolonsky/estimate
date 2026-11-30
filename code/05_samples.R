@@ -1,4 +1,4 @@
-# 03_samples.R
+# 05_samples.R
 # Study areas, fieldwork periods, recruitment and sample composition
 # Reproduces: Table 7, Figures 2, 6, 7a, 7b, 8 and 9, Annex Tables D1 and F2-F5
 
@@ -12,10 +12,10 @@ sf_use_s2(FALSE) |> suppressMessages()
 
 # Data ----
 
-frames <- read_rds("data/clean/frames.rds")
-cluster_weights <- read_rds("data/clean/cluster_weights.rds")
-tallies <- read_rds("data/clean/tallies.rds")
-kobo_record_counts <- read_rds("data/clean/kobo_record_counts.rds")
+frames <- read_rds("output/clean/frames.rds")
+cluster_weights <- read_rds("output/clean/cluster_weights.rds")
+tallies <- read_rds("output/clean/tallies.rds")
+kobo_record_counts <- read_rds("output/clean/kobo_record_counts.rds")
 
 # map layers and the towns and field bases drawn on the map
 map_layers <- map(
@@ -31,31 +31,22 @@ frames <- frames[samples]
 # Analysis ----
 
 ## Respondents and cohorts ----
-# One row per respondent (every CBE record is one), and the directly reported
-# children each estimate is based on.
-# take one row per respondent
+# One row per respondent (every CBE record is one), and the directly reported children each estimate uses.
 respondents <- imap(frames, \(frame, sample) if (str_detect(sample, "cbe")) frame else distinct(frame, record_ix, .keep_all = TRUE))
 
 # keep each sample's directly reported children
 cohorts <- imap(frames, direct_cohort)
 
 ## Fieldwork periods ----
-# First and last interview date of each sample (for CBE, the field day
-# recovered for each record).
-# first and last date of each sample
+# First and last interview date of each sample (CBE: the recovered field day).
 fieldwork <-
   imap(respondents, \(d, sample) tibble(sample = sample, start = min(as.Date(d$date), na.rm = TRUE), end = max(as.Date(d$date), na.rm = TRUE))) |>
   list_rbind() |>
   left_join(sample_parts(samples), by = "sample")
 
 ## Recruitment ----
-# Respondents by disposition: absent (from the tally sheets, where kept),
-# screened ineligible, refused and enrolled; approached is their sum. CBE
-# forms record enrolled households only, so their ineligible, absent and
-# refused households come from the tally sheets. The Somalia Phase 1 CBE
-# sheets of 8 of the 30 clusters were not received, and their counts are
-# imputed from the mean of the other clusters.
-# sum the tally sheets of each sample, imputing the clusters without a sheet
+# Respondents absent, ineligible, refused and enrolled (CBE: all but enrolled from the tally sheets); the
+# Somalia Phase 1 CBE sheets of 8 of 30 clusters were not received, so their counts are imputed from the mean.
 tally_totals <- function(sample) {
   parts <- sample_parts(sample)
   sheets <- filter(tallies, country == parts$country, phase == parts$phase, method == parts$method)
@@ -133,13 +124,8 @@ recruitment <-
   )
 
 ## Participant flow ----
-# The steps from approach to children directly reported. Eligible after
-# screening is approached minus absent and ineligible. Enrolled VBS caregivers
-# who are not directly reporting either had no eligible child (network module
-# only) or had their child records excluded: children outside 12-23 months in
-# Ethiopia Phase 2 VBS, and one Somalia Phase 1 VBS form listing nine children.
-# count enrolled VBS caregivers without an eligible child, and those whose
-# child records were excluded
+# From approach to children reported. Enrolled VBS caregivers not reporting directly had no eligible child or had
+# their records excluded (outside 12-23 months in Ethiopia Phase 2; one Somalia Phase 1 form listing nine children).
 vbs_losses <-
   imap(respondents[str_detect(samples, "vbs")], \(d, sample) {
     eligible <- filter(d, consent == "Enrolled", participant_status == "Enrolled with Eligible Child")
@@ -183,11 +169,8 @@ flow_losses <-
   mutate(step = as.integer(step))
 
 ## Sample composition ----
-# Unweighted share of directly reporting respondents (of children, for child
-# sex) in each category of seven characteristics. Wealth is "High asset" when
-# the respondent owns more than half of the assets asked about in every
-# sample of that country and phase.
-# group religions
+# Unweighted share of respondents (of children, for child sex) in each category; "High asset" owns more than
+# half of the assets asked about in every sample of that country and phase.
 religion_group <- c("Muslim" = "Muslim", "Orthodox" = "Christian", "Protestant" = "Christian", "Catholic" = "Christian", "Other" = "Other")
 
 # directly reporting respondents with the derived characteristics
@@ -223,11 +206,8 @@ composition <-
   left_join(sample_parts(samples), by = "sample")
 
 ## Distance from the reference ----
-# Total variation distance (half the sum of absolute differences in
-# proportions) of each sample from the household survey in Phase 1, and from
-# the equal-weight mean of the methods in Phase 2, averaged over the
-# characteristics recorded in every sample compared.
-# calculate total variation distance between two sets of proportions
+# Total variation distance from HH (Phase 1) or the equal-weight mean of the methods (Phase 2),
+# averaged over the characteristics recorded in every sample compared.
 tvd <- function(p, q) {
   categories <- union(names(p), names(q))
   0.5 * sum(abs(replace_na(p[categories], 0) - replace_na(q[categories], 0)))
@@ -276,11 +256,8 @@ mean_distance <-
   summarise(tvd = mean(tvd), n_characteristics = n(), .groups = "drop")
 
 ## Composition tests ----
-# A chi-squared test of each characteristic between a method and the
-# household survey (Phase 1) and between each pair of methods (Phase 2), on
-# the unweighted counts; Phase 2 pairs also get their total variation
-# distance.
-# the recorded values of one characteristic in one sample
+# Chi-squared test of each characteristic against HH (Phase 1) and between method pairs (Phase 2),
+# on unweighted counts; Phase 2 pairs also get their total variation distance.
 characteristic_values <- function(sample, variable) {
   d <- if (variable == "child_sex") cohorts[[sample]] else composition_respondents[[sample]]
   field <- characteristics[[variable]]
@@ -323,11 +300,8 @@ composition_tests_phase2 <-
   )
 
 ## Records excluded in cleaning ----
-# Records in each KoboToolbox export, those removed in cleaning (duplicates,
-# test forms and the other exclusions of the data-cleaning rules) and those
-# retained: every respondent screened, refused or enrolled, and for CBE every
-# enrolled caregiver.
-# compare the export with the retained records
+# Records in each export, removed in cleaning (duplicates, test forms and other cleaning-rule exclusions) and
+# retained: every respondent screened, refused or enrolled, and for CBE every enrolled caregiver.
 cleaning <-
   kobo_record_counts |>
   mutate(sample = str_c(country, "_phase", phase, "_", method)) |>
@@ -336,10 +310,7 @@ cleaning <-
   arrange(match(sample, samples))
 
 ## Cluster design ----
-# The design parameters of each household-survey and CBE sample, as recorded
-# in the cluster design files, with the clusters selected at design and
-# visited in fieldwork.
-# design parameters of each sample
+# The design parameters of each HH and CBE sample from the cluster design files, with clusters selected and visited.
 cluster_design <- tribble(
   ~sample, ~surface, ~age_band, ~target, ~polygon, ~seed_rule, ~redraw,
   "eth_phase1_hh", "HRSL, 30 m", "Under five", "Approximately 120", "Growth cells", "Not recorded", "Not recorded",
@@ -357,9 +328,7 @@ cluster_design <- left_join(cluster_design, select(units, sample, selected, visi
 # Tables ----
 
 ## Table 7 ----
-# Recruitment and achieved samples, a header row per phase; an asterisk marks
-# the imputed Somalia Phase 1 CBE counts.
-# format the recruitment counts
+# Recruitment and achieved samples, a header row per phase; an asterisk marks the imputed Somalia Phase 1 CBE counts.
 star <- \(x, imputed) if_else(imputed, str_c(x, "*"), x)
 table_07_rows <-
   recruitment |>
@@ -415,9 +384,7 @@ table_D01 <-
 save_table(table_D01, "output/tables/table_D01.csv")
 
 ## Annex Table F2 ----
-# Records in the export, excluded in cleaning and retained, by phase, country
-# and method.
-# format the counts
+# Records in the export, excluded in cleaning and retained, by phase, country and method.
 table_F02 <-
   cleaning |>
   transmute(
@@ -432,10 +399,8 @@ table_F02 <-
 save_table(table_F02, "output/tables/table_F02.csv")
 
 ## Annex Table F3 ----
-# Phase 1 composition (% of respondents; child sex, % of children), one column
-# per country and method under a country header; a dagger marks a value more
-# than 10 pp from the household survey.
-# the categories shown and their labels
+# Phase 1 composition (% of respondents; child sex, % of children) by country and method; a dagger marks a
+# value more than 10 pp from the household survey.
 f3_rows <- tibble(
   variable = c("respondent_sex", "age_band", "age_band", "age_band", "child_sex", "residence", "education", "education", "education", "education", "wealth_grp", "religion", "religion"),
   category = c("Female", "18-24", "25-34", "35+", "Female", "Urban", "No formal education", "Primary", "Secondary", "Higher", "High asset", "Muslim", "Christian"),
@@ -474,10 +439,8 @@ colnames(table_F03) <- f3_header
 save_table(as_tibble(table_F03, .name_repair = "minimal"), "output/tables/table_F03.csv")
 
 ## Annex Tables F4 and F5 ----
-# Total variation distance with the chi-squared p-value in parentheses, by
-# characteristic: from the household survey in Phase 1 (with the mean over
-# the characteristics compared) and between each pair of methods in Phase 2.
-# format a distance and its p-value
+# Total variation distance (chi-squared p in parentheses): from HH in Phase 1, with the mean over
+# characteristics, and between method pairs in Phase 2.
 format_tvd <- \(tvd, p) if_else(is.na(tvd), "–", str_c(sprintf("%.3f", tvd), " (", if_else(p < 0.001, "<0.001", sprintf("%.3f", p)), ")"))
 characteristic_labels <- c(
   respondent_sex = "Respondent sex", age_band = "Age band", child_sex = "Child sex", residence = "Residence",
@@ -516,11 +479,8 @@ save_table(table_F05, "output/tables/table_F05.csv")
 # Figures ----
 
 ## Figure 2 ----
-# Study areas: one map per study area (Ethiopia left, Somalia right, Phase 1
-# above Phase 2) around a regional map and a key. The study area is the
-# woreda in Ethiopia and, where study-area boundaries are not public, the
-# enclosing district in Somalia (dashed).
-# panel centre (degrees), half-width (km) and scale-bar corner
+# One map per study area around a regional map: the woreda in Ethiopia and, where study-area boundaries
+# are not public, the enclosing district in Somalia (dashed).
 sites <- tibble(
   panel = c("eth1", "som1", "eth2", "som2"), num = 1:4, country = c("eth", "som", "eth", "som"), phase = c(1, 1, 2, 2),
   site = c("Meskan and Butajira", "Galkayo South", "Yilmana Densa", "Afmadow"),
@@ -692,9 +652,7 @@ figure_02 <- wrap_plots(
 save_figure(figure_02, "output/figures/figure_02.png", height_cm = 11)
 
 ## Figure 6 ----
-# Fieldwork periods, one calendar per phase, countries as row strips and
-# methods as rows; each bar runs to the end of its last day.
-# prepare the periods for plotting
+# Fieldwork periods, one calendar per phase; each bar runs to the end of its last day.
 timeline <-
   fieldwork |>
   mutate(
@@ -729,11 +687,8 @@ figure_06 <- wrap_plots(map(phase_labels, timeline_panel), ncol = 1, heights = a
 save_figure(figure_06, "output/figures/figure_06.png", height_cm = 11.5)
 
 ## Figures 7a and 7b ----
-# Participant flow diagrams, one per phase: countries stacked down the page,
-# methods as columns, the five stages down each column and the recorded
-# losses in a side box to the right of the step they leave. One plot unit is
-# one centimetre.
-# lay out the boxes of one phase
+# Participant flow, one diagram per phase: methods as columns, five stages down each, losses in a side box;
+# one plot unit is one centimetre.
 flow_layout <- function(phase) {
   s <- filter(flow_stages, phase == .env$phase)
   l <- filter(flow_losses, phase == .env$phase)
@@ -817,12 +772,8 @@ flow_diagram <- function(phase) {
 walk(1:2, \(p) save_figure(flow_diagram(p), str_glue("output/figures/figure_07{letters[p]}.png"), height_cm = flow_layout(p)$height))
 
 ## Figures 8 and 9 ----
-# Sample composition, one dot chart per country: a row per category, grouped
-# by characteristic. Phase 1 marks the household survey with a diamond and
-# Phase 2 the mean of the methods with a tick; a ring marks a category more
-# than 10 pp from that reference. The legend gives each method's mean
-# distance.
-# categories shown and their labels
+# Composition dot charts per country: HH (Phase 1) as a diamond, the method mean (Phase 2) as a tick, a ring
+# beyond 10 pp from that reference; the legend gives each method's mean distance.
 categories <- tibble(
   variable = c("respondent_sex", "age_band", "age_band", "age_band", "child_sex", "residence", "education", "education", "education", "education", "wealth_grp", "religion", "religion"),
   category = c("Female", "18-24", "25-34", "35+", "Female", "Urban", "No formal education", "Primary", "Secondary", "Higher", "High asset", "Muslim", "Christian"),
