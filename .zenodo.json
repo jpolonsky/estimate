@@ -1,7 +1,7 @@
 {
   "title": "ESTIMATE: analysis code",
   "upload_type": "software",
-  "description": "<p>Analysis code for the ESTIMATE study of alternative survey methods (community-based enumeration, respondent-driven sampling and venue-based sampling, compared with a household survey) for estimating childhood vaccination coverage in conflict-affected and inaccessible populations of Ethiopia and Somalia. The R scripts reproduce the computed tables and figures of the final report from the de-identified study data, which are available on request.</p>",
+  "description": "<p>Analysis code for the ESTIMATE study of alternative survey methods (community-based enumeration, respondent-driven sampling and venue-based sampling, compared with a household survey) for estimating childhood vaccination coverage in conflict-affected and inaccessible populations of Ethiopia and Somalia. The R scripts reproduce the computed tables and figures of the final report from the de-identified study data, which are held in a closed archive and are not available outside the research team.</p>",
   "creators": [
     {
       "name": "Polonsky, Jonathan",

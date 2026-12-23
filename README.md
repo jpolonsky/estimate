@@ -142,11 +142,13 @@ Two Ethiopia Phase 2 VBS venues whose names reveal an institutional setting are 
 | `cluster_weights.rds`, `tallies.rds`, `card_photo_status.rds`, `rds_tracking.rds` | As in `data/raw/` |
 | `validity_bootstrap.rds` | Written by `07_validity.R`: the raw bootstrap replicates of each Phase 1 sample, the full-sample estimates and the comparison with HH |
 
-The clean questionnaires and data dictionaries of the HH, RDS and VBS forms (English, one per country and phase, with every field, its skip logic and answer options) are deposited with the data and are available with them on request.
+The clean questionnaires and data dictionaries of the HH, RDS and VBS forms (English, one per country and phase, with every field, its skip logic and answer options) are held with the data in the closed archive described below.
 
 ## Data access
 
-The data contain information on children's vaccination and on respondents' households, villages and social networks in conflict-affected areas, and cannot be deposited in a public repository. De-identified data are available on reasonable request from the corresponding author at the University of Geneva, Dr Jonathan Polonsky (<Jonathan.Polonsky@unige.ch>), subject to the approvals of the study's ethics committees.
+The data contain information on children's vaccination and on respondents' households, villages and social networks in conflict-affected areas. The de-identified individual-level data are held in a closed archive in Yareta, the research data repository of the University of Geneva (https://doi.org/10.26037/yareta:7k6unfx7hjc5pjajodomj6etvm). Access is limited to members of the ESTIMATE research team, because participants were told in the consent form that their responses would not be shared with anyone outside the study team. Requests from outside the research team are not granted. The scripts therefore document the analysis, but cannot be run without the data.
+
+Questions about the code can be sent to Dr Jonathan Polonsky, University of Geneva (<Jonathan.Polonsky@unige.ch>).
 
 ## Citation
 
